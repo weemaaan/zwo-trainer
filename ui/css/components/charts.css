@@ -31,6 +31,7 @@
   & .done-bar { fill: var(--done); }
   & .trace { fill: none; stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
   & .trace-pow { stroke: var(--trace); stroke-opacity: .9; }
+  & .trace-pow2 { stroke: var(--meter); stroke-width: 1.3; stroke-dasharray: 5 2; }
   & .trace-cad { stroke: var(--cad); stroke-opacity: .9; }
   & .trace-hr { stroke: var(--hrline); stroke-opacity: .9; }
 }

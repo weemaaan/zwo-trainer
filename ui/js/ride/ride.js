@@ -20,8 +20,8 @@ import { IC } from '../components/icons.js';
 import { badge } from '../components/indicators.js';
 import { segCtl, selectSeg } from '../components/buttons.js';
 import {
-  OS, $, $$, setText, setAttr, setHtml, SPEED, state, fresh, trainer, ctrls,
-  shifting, bounds, ftp, maxHr, weight, planById, workoutInfo, setRide, pointerFocused, restartAnim,
+  OS, $, $$, setText, setAttr, setHtml, SPEED, state, fresh, trainer, avg3s, ctrls,
+  meter, shifting, bounds, ftp, maxHr, weight, planById, workoutInfo, setRide, pointerFocused, restartAnim,
   modal, confirmDialog, choiceDialog, announce, toast, rovingKey,
 } from '../core.js';
 import { api, route } from '../app.js';
@@ -29,6 +29,8 @@ import { openMenu, markEntry } from '../actions.js';
 import { segmentText } from '../views/parts.js';
 import { updFound, updLater, showUpdateCard } from '../updates.js';
 import { coach } from './coach.js';
+import { segmentAverages } from './segment.js';
+import { createFeed, ridePayload } from '../hass.js';
 import { finishRide } from './summary.js';
 
 export { startRide, startTest };
@@ -74,7 +76,23 @@ function setBar(el, frac, { mark = null, color = null, band = null } = {}) {
   if (b) { b.hidden = !band; if (band) { b.style.left = `${band[0] * 100}%`; b.style.width = `${Math.max(0.01, band[1] - band[0]) * 100}%`; } }
 }
 
-const OVERLAY = [['power', 'colPower'], ['cadence', 'cadence'], ['hr', 'devHr']];
+/** The balance bar grows from the centre towards the stronger leg; each half stands for 10 points. */
+function setBalance(el, left) {
+  if (!el) return;
+  const f = el.querySelector('.fill');
+  const off = left === null ? 0 : Math.max(-10, Math.min(10, 50 - left)); // positive: right is stronger
+  f.style.left = `${50 + Math.min(0, off) * 5}%`;
+  f.style.width = `${Math.abs(off) * 5}%`;
+}
+
+/** The power meter against the turbo in percent ("+3%"); empty without both, or when hardly pedalling. */
+function diffText(turbo, other) {
+  if (turbo === null || other === null || turbo < 20) return '';
+  const d = Math.round((other / turbo - 1) * 100);
+  return pct(`${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}`);
+}
+
+const OVERLAY = [['power', 'colPower'], ['power2', 'liveMeter'], ['cadence', 'cadence'], ['hr', 'devHr']];
 
 class Ride {
   /** A ride: owns the clock, the target power, recording, auto-pause, controller input and the ride screen.
@@ -92,6 +110,7 @@ class Ride {
     this.planId = planId;
     this.info = workoutInfo(file);
     this.t = 0;
+    this.home = createFeed((url, payload) => invoke('hass_send', { url, payload }), () => state.settings.hass);
     this.running = false;
     this.started = false;
     this.intensity = 100;
@@ -131,7 +150,7 @@ class Ride {
     r.hidden = false;
     document.body.classList.add('riding');
     const plan = this.planId && planById(this.planId);
-    const ov = state.settings.overlay || { power: true };
+    const ov = { power2: true, ...(state.settings.overlay || { power: true }) };
     // compact view: controls and "workout left" exist in several places (heading row when short, footer, rail, graph header); CSS shows the right ones
     const cmpPlay = html`<button class="ctl play" data-act="play" title="${tText('start')} (${tText('spaceKey')})" aria-label="${tText('start')}" aria-keyshortcuts="Space"><svg viewBox="0 0 24 24" class="i-play" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg><svg viewBox="0 0 24 24" class="i-pause" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg></button>`;
     const cmpStop = html`<button class="ctl" data-act="stop" title="${tText('endWorkout')}" aria-label="${tText('endWorkout')}" aria-keyshortcuts="Escape"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>`;
@@ -154,13 +173,14 @@ class Ride {
           <div class="live-body">
             <button class="gauge" id="gauge" title="${tText('gaugeTitle')}" aria-label="${tText('gaugeAria')}" aria-pressed="false">
               <div class="gauge-mount"></div>
-              <div class="gauge-center"><span class="k" id="g-unit">${tHtml('watt')}</span><b id="v-pow">–</b><small id="t-pow">–</small></div>
+              <div class="gauge-center"><span class="k" id="g-unit">${tHtml('gTurboW')}</span><b id="v-pow">–</b><small id="t-pow">–</small></div>
             </button>
             <div class="metrics">
-              <div class="metric">${IC.bolt}<div class="m-txt"><span class="k">${tHtml('colPower')}</span><span class="m-val"><b id="m-pow">–</b><small>W</small></span><div class="mbar" id="b-pow"><i class="fill"></i><i class="mark"></i></div></div></div>
+              <div class="metric">${IC.bolt}<div class="m-txt"><span class="k">${tHtml('liveFtp')}</span><span class="m-val"><b id="m-ftp">–</b><small>%</small></span><div class="mbar" id="b-pow"><i class="fill"></i><i class="mark"></i></div></div></div>
+              <div class="metric">${IC.bolt}<div class="m-txt"><span class="k">${tHtml('liveMeter')}</span><span class="m-val"><b id="m-pow2">–</b><small>W</small><em id="t-diff"></em></span><div class="mbar" id="b-pow2"><i class="fill"></i></div></div></div>
               <div class="metric">${IC.cad}<div class="m-txt"><span class="k">${tHtml('cadence')}</span><span class="m-val"><b id="v-cad">–</b><em id="t-cad"></em><small>rpm</small></span><div class="mbar" id="b-cad"><i class="band"></i><i class="fill"></i><i class="mark"></i></div></div></div>
-              <div class="metric">${IC.speed}<div class="m-txt"><span class="k">${tHtml('speed')}</span><span class="m-val"><b id="v-spd">–</b><small>km/h</small></span><div class="mbar" id="b-spd"><i class="fill"></i></div></div></div>
               <div class="metric">${IC.heart}<div class="m-txt"><span class="k">${tHtml('devHr')}</span><span class="m-val"><b id="v-hr">–</b><small>bpm</small><em id="t-hr"></em></span><div class="mbar" id="b-hr"><i class="fill"></i></div></div></div>
+              <div class="metric wide">${IC.balance}<div class="m-txt"><span class="k">${tHtml('meterBalance')}</span><div class="bal-values"><span class="m-val"><small>${tHtml('balLeft')}</small><b id="v-bal-l">–</b><small>%</small></span><span class="m-val"><b id="v-bal-r">–</b><small>%</small><small>${tHtml('balRight')}</small></span></div><div class="balbar" id="b-bal"><i class="band"></i><i class="fill"></i><i class="mark"></i></div></div></div>
             </div>
           </div>
         </section>
@@ -185,11 +205,23 @@ class Ride {
               <div class="stat rem">${IC.flag}<div><span class="k">${tHtml('remaining')}</span><b id="s-rem">0:00</b></div></div>
             </div>
           </div>
+          <div class="seg-avg-slot">
+            <div class="seg-avg">
+              <span class="k">${tHtml('segAvg')}</span>
+              <div class="sa-grid">
+                <div id="sa-c-turbo"><span class="k">${tHtml('avgTurbo')}</span><b id="sa-turbo">–</b></div>
+                <div id="sa-c-meter"><span class="k">${tHtml('liveMeter')}</span><b id="sa-meter">–</b></div>
+                <div id="sa-c-diff"><span class="k">${tHtml('avgDiff')}</span><b id="sa-diff">–</b></div>
+                <div id="sa-c-bal"><span class="k">${tHtml('avgBalance')}</span><b id="sa-bal">–</b></div>
+              </div>
+            </div>
+          </div>
           <div class="coach-line" id="coach" role="status" aria-live="polite"></div>
         </section>
         <section class="panel next">
-          <header class="ph">${IC.layers}<b>${tHtml('btnNext')}</b></header>
+          <header class="ph">${IC.layers}<b>${tHtml('btnNext')}</b><span class="ph-status nx-count" id="nx-count"></span></header>
           <div class="nx-card" id="next-card"></div>
+          <div class="nx-more-slot"><div class="nx-more" id="next-more"></div></div>
         </section>
       </div>
       <div class="ride-diagram panel">
@@ -315,7 +347,7 @@ class Ride {
 
   /** Show or hide one live trace (power, cadence, HR) on the chart; remembered in settings.overlay. */
   toggleOverlay(k, btn) {
-    const ov = { ...(state.settings.overlay || {}) };
+    const ov = { power2: true, ...(state.settings.overlay || {}) };
     ov[k] = !ov[k];
     state.settings.overlay = ov;
     btn.classList.toggle('on', ov[k]);
@@ -552,7 +584,7 @@ class Ride {
         for (let ts = from; ts <= sec; ts++) {
           const i = Math.max(0, segmentAt(this.w.segments, Math.min(ts, this.w.duration - 0.01)));
           const wall = nowWall - (sec - ts) * 1000;
-          this.samples.push({ t: ts, p: fresh('power'), c: fresh('cadence'), hr: fresh('hr'), v: this.vsSpeed ?? fresh('speed'), tp: this.targetW, seg: i, measure: this.w.segments[i]?.measure, wall });
+          this.samples.push({ t: ts, p: fresh('power'), p2: fresh('power2'), b2: fresh('power2') > 0 ? fresh('balance2') : null, c: fresh('cadence'), hr: fresh('hr'), v: this.vsSpeed ?? fresh('speed'), tp: this.targetW, seg: i, measure: this.w.segments[i]?.measure, wall });
           const tag = this.w.segments[i]?.measure;
           if (tag) { const acc = ((this.effAcc ||= {})[tag] ||= { sum: 0, n: 0 }); acc.sum += this.samples[this.samples.length - 1].p || 0; acc.n++; }
         }
@@ -568,6 +600,16 @@ class Ride {
     }
     this.drive();
     this.render(false);
+    const rideState = this.running ? 'riding' : this.started ? 'paused' : 'ready';
+    this.home.update(rideState, performance.now(), () => this.homeData(rideState));
+  }
+
+  /** What Home Assistant gets: the readings on screen (power as 3 s averages). */
+  homeData(rideState) {
+    return ridePayload({
+      state: rideState, power: avg3s('power'), power2: avg3s('power2'), balance: avg3s('balance2'),
+      hr: fresh('hr'), cadence: fresh('cadence'), target: this.targetW, ftp: ftp(), maxHr: maxHr(), bounds: bounds(),
+    });
   }
 
   /** The rider can't hold the ramp any more: end the ramp here and continue with an easy
@@ -680,8 +722,11 @@ class Ride {
     const allOut = s.erg === false;
     const freeLike = tw === null || allOut;
     const vsActive = this.vsActive, vsSpeed = this.vsSpeed; // set by drive()
-    const p = fresh('power'), c = fresh('cadence'), hr = fresh('hr'), v = fresh('speed');
+    const p = fresh('power'), c = fresh('cadence'), hr = fresh('hr'), v = fresh('speed'), p2 = fresh('power2');
     const gt = vsActive ? this.vs.watts : allOut ? null : tw;
+    // the power figures on screen: 3 s averages (`p` stays the latest reading for the ride logic)
+    const watts = (k) => { const v = avg3s(k); return v === null ? null : Math.round(v); };
+    const pShow = watts('power'), p2Show = watts('power2');
     // cadence vs target (Zwift: Cadence / CadenceLow+High): green on target, amber ±5–10, red beyond 10 rpm
     const cLo = s.cadenceLow ?? s.cadence, cHi = s.cadenceHigh ?? s.cadence;
     const dev = c != null && cLo != null ? (c < cLo ? cLo - c : c > cHi ? c - cHi : 0) : null;
@@ -689,7 +734,7 @@ class Ride {
     const live = this.running || !this.started; // the cadence warning shows while riding or before the start
     return {
       idx, segChanged, s, n: segs[idx + 1], inSeg, rem, tf, tw, F, allOut, freeLike, vsActive, vsSpeed,
-      p, c, hr, v, gt, cLo, cHi, dev, cadState, live, color: zoneColor(tf, bounds()), paceFast: false,
+      p, p2, pShow, p2Show, c, hr, v, gt, cLo, cHi, dev, cadState, live, color: zoneColor(tf, bounds()), paceFast: false,
     };
   }
 
@@ -703,6 +748,7 @@ class Ride {
     this.renderSegment(f);
     if (f.segChanged || force) this.renderSegmentChange(f);
     this.animReady = true;
+    this.renderAverages(f);
     coach(this, f.s, f);
     setText(this.q('d-el'), fmtTime(this.t));
     setText(this.q('d-rem'), fmtTime(Math.max(0, Math.ceil(this.w.duration - this.t))));
@@ -727,15 +773,15 @@ class Ride {
     }
   }
 
-  /** ERG state label and the LIVE panel: power, cadence, speed, heart rate, gauge. */
-  renderLive({ s, F, allOut, freeLike, vsActive, vsSpeed, p, c, hr, v, gt, cLo, cHi, cadState, live }) {
+  /** ERG state label and the LIVE panel: % of FTP and power meter, cadence, heart rate, left/right balance, gauge. */
+  renderLive({ s, F, allOut, freeLike, vsActive, pShow: p, p2Show: p2, c, hr, gt, cLo, cHi, cadState, live }) {
     const ergEl = this.q('erg-state');
     if (ergEl && trainer.connected && trainer.canErg) {
       setText(ergEl, vsActive ? `${t('virtualGears')} · ${t(`diff.${this.vs.difficulty}`)}` : freeLike ? t('ergOffGears') : 'ERG');
       ergEl.className = vsActive ? 'erg vs' : freeLike ? 'erg off' : 'erg on';
     }
 
-    setText(this.q('m-pow'), p ?? '–');
+    setText(this.q('m-ftp'), p == null ? '–' : Math.round((p / F) * 100));
     // power bar: 0…1.5× target, coloured by the zone you're riding in (the target is on the gauge)
     const pRef = gt || F;
     setBar(this.q('b-pow'), p != null ? p / (pRef * 1.5) : 0, { color: p != null ? zoneColor(p / F, bounds()) : null });
@@ -751,16 +797,21 @@ class Ride {
       color: cadState === 'bad' ? 'var(--danger)' : cadState === 'warn' ? 'var(--warn)' : cadState === 'good' ? 'var(--ok)' : null,
     });
 
-    const spd = vsSpeed ?? v;
-    setText(this.q('v-spd'), spd != null ? spd.toFixed(1) : '–');
-    setBar(this.q('b-spd'), spd != null ? spd / 60 : 0, { color: 'var(--ok)' });
+    // the power meter next to the turbo, with how far it reads above or below it
+    setText(this.q('m-pow2'), p2 ?? '–');
+    setText(this.q('t-diff'), diffText(avg3s('power'), avg3s('power2')));
+    setBar(this.q('b-pow2'), p2 != null ? p2 / (pRef * 1.5) : 0, { color: p2 != null ? zoneColor(p2 / F, bounds()) : null });
+    setBalance(this.q('b-bal'), avg3s('balance2'));
+    const left = avg3s('balance2'), l = left === null ? null : Math.round(left);
+    setText(this.q('v-bal-l'), l ?? '–');
+    setText(this.q('v-bal-r'), l === null ? '–' : 100 - l);
     setText(this.q('v-hr'), hr ?? '–');
     setText(this.q('t-hr'), hr != null ? pct(Math.round((hr / maxHr()) * 100)) : '');
     setBar(this.q('b-hr'), hr != null ? hr / maxHr() : 0, { color: 'var(--hrline)' });
 
-    setText(this.q('g-unit'), this.showPct ? '% FTP' : t('watt'));
+    setText(this.q('g-unit'), t(this.showPct ? 'gTurboPct' : 'gTurboW'));
     setText(this.q('v-pow'), p == null ? '–' : this.showPct ? pct(Math.round((p / F) * 100)) : p);
-    setText(this.q('t-pow'), gt == null ? t(s.type === 'maxeffort' ? 'gMax' : allOut ? 'gAllOut' : 'gFree') : this.showPct ? pct(Math.round((gt / F) * 100)) : `${gt} W`);
+    setText(this.q('t-pow'), gt == null ? t(s.type === 'maxeffort' ? 'gMax' : allOut ? 'gAllOut' : 'gFree') : t('gTargetValue', { value: this.showPct ? pct(Math.round((gt / F) * 100)) : `${gt} W` }));
     this.gauge.update({ target: gt, actual: p, ftp: F, bounds: bounds() });
     // on target: within ±5 % for 3 s -> soft glow in the zone colour around the gauge
     const onT = this.running && gt != null && p != null && Math.abs(p - gt) / gt <= 0.05;
@@ -794,10 +845,28 @@ class Ride {
     this.q('s-bar').style.width = `${Math.min(100, (inSeg / s.duration) * 100)}%`;
     this.q('s-bar').style.background = color;
     setText(this.q('s-rem'), fmtTime(Math.ceil(rem)));
+    setText(this.q('nx-count'), n ? t('nextIn', { time: fmtTime(Math.ceil(rem)) }) : '');
     this.qs('.panel.seg').classList.toggle('closing', rem <= 5 && !!n);
     // a long target ("218–262 W") shrinks to stay inside the ring; only when its length or the window changed
     const fitKey = `${this.q('s-target').textContent.length}|${innerWidth}x${innerHeight}`;
     if (fitKey !== this.segFitKey) { this.segFitKey = fitKey; fitTexts(this.qs('.seg-ring')); }
+  }
+
+  /** SEGMENT AVERAGE under the stats: turbo and, with a power meter, its watts, difference and balance so far.
+   * Recomputed only when a sample arrives or the segment changes. */
+  renderAverages({ idx }) {
+    const key = `${idx}|${this.samples.length}|${meter.connected}`;
+    if (key === this.avgKey) return;
+    this.avgKey = key;
+    const a = segmentAverages(this.samples, idx);
+    const watts = (v) => (v === null ? '–' : `${Math.round(v)} W`);
+    setText(this.q('sa-turbo'), watts(a.turbo));
+    const withMeter = meter.connected || a.meter !== null;
+    for (const k of ['meter', 'diff', 'bal']) this.q(`sa-c-${k}`).hidden = !withMeter;
+    setText(this.q('sa-meter'), watts(a.meter));
+    setText(this.q('sa-diff'), diffText(a.pairTurbo, a.pairMeter) || '–');
+    const left = a.balance === null ? null : Math.round(a.balance);
+    setText(this.q('sa-bal'), left === null ? '–' : `${left} / ${100 - left}`);
   }
 
   /** Live pacing in long all-out test efforts: running average, projected FTP, "too fast" warning (sets f.paceFast). */
@@ -836,24 +905,35 @@ class Ride {
     if (segChanged && this.animReady && motionOK()) { restartAnim(this.qs('.panel.seg'), 'seg-in'); restartAnim(card, 'nx-in'); }
   }
 
-  /** NEXT SEGMENT card of the full view (the compact view shows the next segment on its graph instead). Returns the card. */
-  renderNext({ n, F }) {
+  /** One upcoming segment in words: the big figure (watts, or the free / all-out word), the line under it,
+   * cadence, zone colour and zone name. */
+  segLook(n, F) {
+    const m = this.mult();
+    const nf = n.p0 === null ? null : ((n.p0 + n.p1) / 2) * m;
+    const pa = n.p0 === null ? null : Math.round(n.p0 * 100 * m), pb = n.p0 === null ? null : Math.round(n.p1 * 100 * m);
+    const wa = n.p0 === null ? null : Math.round(n.p0 * F * m), wb = n.p0 === null ? null : Math.round(n.p1 * F * m);
+    // watts are the big number, % of FTP the line under it (an all-out effort keeps its word and shows the aim)
+    const watts = wa === wb ? `${wa} W` : `${wa} → ${wb} W`;
+    const big = n.p0 === null ? t(n.type === 'maxeffort' ? 'maxEffort' : 'freeRide') : n.erg === false ? t('allOut') : watts;
+    const sub = n.p0 === null ? t('rideByFeel') : n.erg === false ? watts : pa === pb ? pct(pa) : `${pct(pa)} → ${pct(pb)}`;
+    const lo = n.cadenceLow ?? n.cadence, hi = n.cadenceHigh ?? n.cadence;
+    const rpm = lo == null ? null : `${lo === hi ? lo : `${lo}–${hi}`} rpm`;
+    return {
+      big, sub, rpm, color: zoneColor(nf, bounds()), zone: nf == null ? null : zoneOf(nf, bounds()).name,
+      range: n.p0 !== null && n.erg !== false && wa !== wb,
+    };
+  }
+
+  /** NEXT SEGMENT panel of the full view: the card, and the two segments after it (the compact view shows the
+   * next segment on its graph instead). Returns the card. */
+  renderNext({ idx, n, F }) {
     const card = this.q('next-card');
     let zc = 'var(--line-strong)', title = '', body;
     if (n) {
-      const m = this.mult();
-      const nf = n.p0 === null ? null : ((n.p0 + n.p1) / 2) * m;
-      const pa = n.p0 === null ? null : Math.round(n.p0 * 100 * m), pb = n.p0 === null ? null : Math.round(n.p1 * 100 * m);
-      const wa = n.p0 === null ? null : Math.round(n.p0 * F * m), wb = n.p0 === null ? null : Math.round(n.p1 * F * m);
-      // watts are the big number, % of FTP the line under it (an all-out effort keeps its word and shows the aim)
-      const watts = wa === wb ? `${wa} W` : `${wa} → ${wb} W`;
-      const big = n.p0 === null ? tHtml(n.type === 'maxeffort' ? 'maxEffort' : 'freeRide') : n.erg === false ? tHtml('allOut') : watts;
-      const sub = n.p0 === null ? tHtml('rideByFeel') : n.erg === false ? watts : pa === pb ? pct(pa) : `${pct(pa)} → ${pct(pb)}`;
-      const nLo = n.cadenceLow ?? n.cadence, nHi = n.cadenceHigh ?? n.cadence;
-      const rpm = nLo == null ? null : `${nLo === nHi ? nLo : `${nLo}–${nHi}`} rpm`;
-      zc = zoneColor(nf, bounds());
-      title = nf == null ? t('freeRide') : zoneOf(nf, bounds()).name;
-      body = html`<div class="nc-txt"><b class="${n.p0 !== null && n.erg !== false && wa !== wb ? 'range' : ''}">${big}</b><span class="nc-v">${sub}</span><span class="nc-v">${fmtTime(n.duration)} min</span>${rpm && html`<span class="nc-v nc-rpm">${rpm}</span>`}</div>`;
+      const x = this.segLook(n, F);
+      zc = x.color;
+      title = x.zone ?? t('freeRide');
+      body = html`<div class="nc-txt">${x.zone && html`<span class="k nc-zone">${x.zone}</span>`}<b class="${x.range ? 'range' : ''}">${x.big}</b><span class="nc-v">${x.sub}</span><span class="nc-v">${fmtTime(n.duration)} min</span>${x.rpm && html`<span class="nc-v nc-rpm">${x.rpm}</span>`}</div>`;
     } else {
       // last segment: "Finish strong", or after a failed ramp test the result hint
       const note = this.cooling ? tHtml('pressStopResult') : tHtml('noMoreChanges');
@@ -862,7 +942,19 @@ class Ride {
     card.style.setProperty('--zc', zc);
     card.title = title;
     mount(card, body);
+    this.renderThen(this.w.segments.slice(idx + 2, idx + 4), F);
     return card;
+  }
+
+  /** "Then": the segments following the next one, smaller; hidden when there are none. */
+  renderThen(segs, F) {
+    const el = this.q('next-more');
+    el.hidden = !segs.length;
+    mount(el, html`<span class="k">${tHtml('nextThen')}</span>${segs.map((s) => {
+      const x = this.segLook(s, F);
+      return html`<div class="nm-row" data-zc="${x.color}"><i></i><span><b>${x.big}</b>${x.rpm && html`<small>${x.rpm}</small>`}</span><b>${fmtTime(s.duration)}</b></div>`;
+    })}`);
+    for (const row of el.querySelectorAll('.nm-row')) row.style.setProperty('--zc', row.dataset.zc);
   }
 
   /**
@@ -870,7 +962,7 @@ class Ride {
    * share the same samples and Ride; no DOM is rebuilt on resize. Runs after the full view, whose target, bar and
    * "workout left" it copies.
    */
-  renderCompact({ s, n, F, rem, freeLike, p, c, hr, gt, cadState, live }) {
+  renderCompact({ s, n, F, rem, freeLike, pShow: p, c, hr, gt, cadState, live }) {
     this.cGauge.update({ target: gt, actual: p, ftp: F, bounds: bounds() });
     setText(this.q('cmp-pow'), p ?? '–');
     // target line: the real target (virtual shifting included), a ramp's range, or the free / all-out words
@@ -967,7 +1059,10 @@ class Ride {
   }
 
   /** End of the ride: save the FIT file, add to history and plan, evaluate FTP tests, show the summary, upload to Garmin and services (finishRide() in summary.js). */
-  finish(completed) { return finishRide(this, completed); }
+  finish(completed) {
+    this.home.end(() => this.homeData('finished'));
+    return finishRide(this, completed);
+  }
 
   /** Leave the ride screen: expand from compact, release devices to idle, restore the normal views and pending updates.
    *  The teardown always runs, even when the window can't be restored to full size: a stuck ride screen with
@@ -978,6 +1073,7 @@ class Ride {
     document.body.classList.remove('compact-riding');
     clearInterval(this.loop);
     this.ending = true;
+    this.home.end(() => this.homeData('finished'));
     trainer.setFreeRide(); // release ERG (also on Discard, which skips finish())
     this.cObs?.disconnect();
     this.cGraph?.destroy();

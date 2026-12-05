@@ -209,7 +209,7 @@ async function saveFit(ride, title) {
     hi: sg.p0 == null || sg.erg === false ? null : Math.round(sg.p1 * F * m),
     kind: sg.type === 'warmup' ? 'warmup' : sg.type === 'cooldown' ? 'cooldown' : sg.type === 'off' ? 'rest' : null,
   }));
-  return invoke('save_activity', { ride: { name: title, ftp: F, steps, samples: ride.samples.map(({ wall, p, c, hr, v, seg }) => ({ wall, p, c, hr, v, seg })) } })
+  return invoke('save_activity', { ride: { name: title, ftp: F, steps, samples: ride.samples.map(({ wall, p, p2, b2, c, hr, v, seg }) => ({ wall, p, p2, b2, c, hr, v, seg })) } })
     .catch((e) => { toast(t('couldNotSaveRide', { e })); return null; });
 }
 

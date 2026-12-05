@@ -22,7 +22,7 @@ import { bindNative, invoke } from './ble.js';
 import { t, setLocale, systemLocale, coerceLocale, translateDom } from './i18n/index.js';
 import { html, tHtml, mount } from './html.js';
 import {
-  $, $$, params, library, setLibrary, state, setState, profiles, setProfiles, indexHistory, trainer, hrm, ctrls,
+  $, $$, params, library, setLibrary, state, setState, profiles, setProfiles, indexHistory, trainer, meter, hrm, ctrls,
   mode, allWorkouts, indexLibrary, ride, setJustDone, setPointerFocused, restartAnim, toast,
 } from './core.js';
 import { renderHome, renderEmpty } from './views/home.js';
@@ -77,7 +77,7 @@ async function boot() {
   applyAppState(a);
   bindChrome();
   if (syncOn()) await Promise.race([runSync(true), new Promise((r) => setTimeout(r, 4000))]);
-  await bindNative(trainer, hrm, onSensor, ctrls, onButton, setBattery);
+  await bindNative(trainer, meter, hrm, onSensor, ctrls, onButton, setBattery);
   window.addEventListener('hashchange', route);
   if (profiles.length > 1 && !params.get('profile')) await whoIsRiding();
   await loadLibrary();
@@ -167,6 +167,7 @@ function bindChrome() {
     ergDenied = !!s.ergDenied;
   });
   trainer.on('data', onSensor);
+  meter.on('status', (s) => setDev('meter', s));
   hrm.on('status', (s) => setDev('hr', s));
   hrm.on('data', onSensor);
   ctrls.on('status', (s) => { setDev('controller', s); ride?.render(true); });

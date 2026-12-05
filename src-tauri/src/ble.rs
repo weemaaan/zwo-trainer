@@ -1,9 +1,10 @@
 //! Bluetooth LE sensors via btleplug.
 //! Trainer: FTMS (ERG control + power/cadence/speed) with Cycling Power fallback (read-only).
+//! Power meter: Cycling Power (read-only), a second power source recorded next to the trainer's.
 //! Heart rate: standard Heart Rate service.
 //!
 //! Events emitted to the UI:
-//!   "sensor"        { power?, cadence?, speed?, hr? }
+//!   "sensor"        { power?, cadence?, speed?, hr?, power2? }
 //!   "device-status" { kind, connected, name, erg, reconnecting }
 //!   "battery"       { kind, id, level }   (see battery.rs)
 
@@ -117,6 +118,8 @@ pub fn parse_cp_response(v: &[u8]) -> Option<(u8, u8)> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Trainer,
+    /// A power meter used alongside the trainer; its readings are sent as `power2`.
+    Meter,
     Hr,
 }
 
@@ -124,6 +127,7 @@ impl Kind {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "trainer" => Ok(Kind::Trainer),
+            "meter" => Ok(Kind::Meter),
             "hr" => Ok(Kind::Hr),
             _ => Err(format!("unknown device kind {s}")),
         }
@@ -131,12 +135,14 @@ impl Kind {
     fn as_str(self) -> &'static str {
         match self {
             Kind::Trainer => "trainer",
+            Kind::Meter => "meter",
             Kind::Hr => "hr",
         }
     }
     fn services(self) -> Vec<Uuid> {
         match self {
             Kind::Trainer => vec![FTMS, CPS],
+            Kind::Meter => vec![CPS],
             Kind::Hr => vec![HRS],
         }
     }
@@ -318,6 +324,7 @@ pub struct Ble {
     app: AppHandle,
     adapter: OnceCell<Adapter>,
     trainer: Mutex<Option<Conn>>,
+    meter: Mutex<Option<Conn>>,
     hr: Mutex<Option<Conn>>,
     /// One scan at a time: every scan ends with `stop_scan()` and a new `start_scan()` replaces the
     /// previous filter, so concurrent scans (trainer + HR + controllers at app start) cancel each other.
@@ -389,6 +396,7 @@ impl Ble {
             app,
             adapter: OnceCell::new(),
             trainer: Mutex::new(None),
+            meter: Mutex::new(None),
             hr: Mutex::new(None),
             scan_gate: Mutex::new(()),
             dropped: broadcast::channel(16).0,
@@ -404,6 +412,7 @@ impl Ble {
     fn slot(&self, kind: Kind) -> &Mutex<Option<Conn>> {
         match kind {
             Kind::Trainer => &self.trainer,
+            Kind::Meter => &self.meter,
             Kind::Hr => &self.hr,
         }
     }
@@ -493,6 +502,18 @@ impl Ble {
     pub async fn connect(self: &Arc<Self>, kind: Kind, id: &str) -> Result<Value, String> {
         // held until the slot is filled: a reconnect of this device then leaves the link open
         let _claim = self.connecting.claim(id);
+        // One device can't fill both power slots: its readings would be compared with themselves,
+        // and disconnecting one slot would cut the link of the other.
+        let other = match kind {
+            Kind::Trainer => Some((Kind::Meter, "power meter")),
+            Kind::Meter => Some((Kind::Trainer, "trainer")),
+            Kind::Hr => None,
+        };
+        if let Some((other, label)) = other {
+            if self.slot(other).lock().await.as_ref().is_some_and(|c| c.id == id) {
+                return Err(format!("This device is already connected as the {label}"));
+            }
+        }
         // drop an existing connection of the same kind first
         self.disconnect(kind).await;
         let periph = self.find(kind, id, Duration::from_secs(12)).await?;
@@ -534,7 +555,11 @@ impl Ble {
             .ok()
             .flatten()
             .and_then(|p| p.local_name.or(p.advertisement_name))
-            .unwrap_or_else(|| if kind == Kind::Trainer { "Trainer".into() } else { "Heart rate".into() });
+            .unwrap_or_else(|| match kind {
+                Kind::Trainer => "Trainer".into(),
+                Kind::Meter => "Power meter".into(),
+                Kind::Hr => "Heart rate".into(),
+            });
 
         let chars = periph.characteristics();
         let ch = |u: Uuid| chars.iter().find(|c| c.uuid == u).cloned();
@@ -545,6 +570,11 @@ impl Ble {
                 let hr = ch(HR_MEASUREMENT).ok_or("Heart rate characteristic missing")?;
                 periph.subscribe(&hr).await.map_err(|e| e.to_string())?;
                 (Mode::Hr, None)
+            }
+            Kind::Meter => {
+                let m = ch(CP_MEASUREMENT).ok_or("Cycling Power characteristic missing")?;
+                periph.subscribe(&m).await.map_err(|e| e.to_string())?;
+                (Mode::Cps, None)
             }
             Kind::Trainer => {
                 if let Some(data) = ch(INDOOR_BIKE_DATA) {
@@ -573,6 +603,7 @@ impl Ble {
                 }
                 let out = match n.uuid {
                     u if u == INDOOR_BIKE_DATA => parse_bike_data(&n.value),
+                    u if u == CP_MEASUREMENT && kind == Kind::Meter => parse_power(&n.value, &mut crank).map(second_source),
                     u if u == CP_MEASUREMENT => parse_power(&n.value, &mut crank),
                     u if u == HR_MEASUREMENT => parse_hr(&n.value),
                     _ => None,
@@ -705,7 +736,7 @@ impl Ble {
                 if let CentralEvent::DeviceDisconnected(pid) = ev {
                     let pid = pid.to_string();
                     let _ = self.dropped.send(pid.clone());
-                    for kind in [Kind::Trainer, Kind::Hr] {
+                    for kind in [Kind::Trainer, Kind::Meter, Kind::Hr] {
                         // one reconnect per dropped connection, even if the adapter reports it twice
                         let dropped = {
                             let mut slot = self.slot(kind).lock().await;
@@ -828,7 +859,14 @@ fn parse_power_at(v: &[u8], crank: &mut Option<CrankState>, now: std::time::Inst
     let mut out = Map::new();
     out.insert("power".into(), json!(i16le(v, 2)?));
     let mut o = 4;
-    if flags & 0x01 != 0 { o += 1; }
+    if flags & 0x01 != 0 {
+        // Pedal power balance in 0.5 % steps: the left share. (Flag 0x02 says the reference is the
+        // left pedal; a meter that leaves it "unknown" is read the same way.)
+        if let Some(raw) = v.get(o).filter(|raw| **raw <= 200) {
+            out.insert("balance".into(), json!(f64::from(*raw) / 2.0));
+        }
+        o += 1;
+    }
     if flags & 0x04 != 0 { o += 2; }
     if flags & 0x10 != 0 { o += 6; }
     if flags & 0x20 != 0 {
@@ -850,6 +888,15 @@ fn parse_power_at(v: &[u8], crank: &mut Option<CrankState>, now: std::time::Inst
         }
     }
     Some(out)
+}
+
+/// The power meter's reading as sent to the UI. Only its power and left/right balance are passed on,
+/// under their own keys, so they never overwrite the trainer's power or cadence.
+fn second_source(mut reading: Map<String, Value>) -> Map<String, Value> {
+    [("power", "power2"), ("balance", "balance2")]
+        .into_iter()
+        .filter_map(|(from, to)| reading.remove(from).map(|v| (to.to_string(), v)))
+        .collect()
 }
 
 /// Heart Rate Measurement (0x2A37). 0 bpm (no skin contact) is left out, like in Indoor Bike
@@ -948,6 +995,22 @@ mod tests {
         assert_eq!(takeover(Some((9, "B")), false, 7, "A"), Takeover::Superseded { close_link: true });
         // user reconnected A by hand meanwhile: keep theirs, don't cut the shared link
         assert_eq!(takeover(Some((9, "A")), false, 7, "A"), Takeover::Superseded { close_link: false });
+    }
+
+    #[test]
+    fn power_meter_has_its_own_key() {
+        // flags 0 → power only: 251 W
+        let reading = parse_power(&[0x00, 0x00, 0xfb, 0x00], &mut None).unwrap();
+        assert_eq!(Value::Object(second_source(reading)), json!({ "power2": 251 }));
+        // flags 0x03 → balance, left reference: 251 W, 98 half-percent = 49 % left
+        let reading = parse_power(&[0x03, 0x00, 0xfb, 0x00, 98], &mut None).unwrap();
+        assert_eq!(Value::Object(second_source(reading)), json!({ "power2": 251, "balance2": 49.0 }));
+        // an out-of-range balance is dropped, the power kept
+        let reading = parse_power(&[0x01, 0x00, 0xfb, 0x00, 0xff], &mut None).unwrap();
+        assert_eq!(Value::Object(second_source(reading)), json!({ "power2": 251 }));
+        assert_eq!(Kind::parse("meter"), Ok(Kind::Meter));
+        assert_eq!(Kind::Meter.as_str(), "meter");
+        assert_eq!(Kind::Meter.services(), vec![CPS]);
     }
 
     #[test]

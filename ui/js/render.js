@@ -62,7 +62,7 @@ export function miniProfile(profile, bounds, { width = 240, height = 40 } = {}) 
 
 /**
  * Interactive workout diagram. Draws once; update(t, samples) moves the position line,
- * the completed bar and the live overlay lines (power, cadence, heart rate).
+ * the completed bar and the live overlay lines (power, power meter, cadence, heart rate).
  */
 export class Diagram {
   constructor(container, workout, { bounds, ftp, maxHr = 185, overlay = { power: true }, onSelect } = {}) {
@@ -150,6 +150,7 @@ export class Diagram {
       hr: el('polyline', { class: 'trace trace-hr', points: '' }, svg),
       cadence: el('polyline', { class: 'trace trace-cad', points: '' }, svg),
       power: el('polyline', { class: 'trace trace-pow', points: '' }, svg),
+      power2: el('polyline', { class: 'trace trace-pow2', points: '' }, svg),
     };
     this.setOverlay(this.overlay);
     this.doneIdx = null;
@@ -183,7 +184,7 @@ export class Diagram {
     this.segEls.forEach((g, i) => g.classList.toggle('done', i < idx));
   }
 
-  /** Choose which live traces to draw ({ power, cadence, hr }). */
+  /** Choose which live traces to draw ({ power, power2, cadence, hr }). */
   setOverlay(o) {
     this.overlay = { ...o };
     for (const [k, line] of Object.entries(this.traces)) line.style.display = o[k] ? '' : 'none';
@@ -199,13 +200,15 @@ export class Diagram {
     const step = Math.max(1, Math.floor(samples.length / 700));
     const h = this.H - this.top;
     const clampY = (y) => Math.max(0, Math.min(this.H, y)).toFixed(1);
+    // power: 3 s rolling average, same scale as the workout bars
+    const power = (key) => (i) => {
+      let sum = 0, n = 0;
+      for (let j = Math.max(0, i - 2); j <= i; j++) if (samples[j][key] != null) { sum += samples[j][key]; n++; }
+      return n && this.ftp ? this.y(Math.min(sum / n / this.ftp, this.maxP)) : null;
+    };
     const series = {
-      // power: 3 s rolling average, same scale as the workout bars
-      power: (i) => {
-        let sum = 0, n = 0;
-        for (let j = Math.max(0, i - 2); j <= i; j++) if (samples[j].p != null) { sum += samples[j].p; n++; }
-        return n && this.ftp ? this.y(Math.min(sum / n / this.ftp, this.maxP)) : null;
-      },
+      power: power('p'),
+      power2: power('p2'), // the power meter
       // cadence: 0–150 rpm over the full height
       cadence: (i) => (samples[i].c != null ? this.H - (Math.min(samples[i].c, 150) / 150) * h : null),
       // heart rate: 0–max HR over the full height

@@ -79,6 +79,7 @@ export function tauriMock(data) {
     save_activity: () => ({ path: '/Users/lena/Library/Application Support/zwoTrainer/activities/ride.fit', summary: { distanceKm: 38.4 } }),
     ble_current: () => ({}),
     ctrl_list: () => [],
+    hass_send: ({ url, payload }) => { (shots.hass ||= []).push({ url, payload }); return null; },
     keep_awake: () => null,
     // shots.windowDelay (ms): the native resize takes this long, so a test can resize the page meanwhile
     ride_window: async () => { if (shots.windowDelay) await new Promise((r) => setTimeout(r, shots.windowDelay)); return null; },

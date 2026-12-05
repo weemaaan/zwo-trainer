@@ -1,6 +1,6 @@
 //! Battery level of connected Bluetooth devices (standard Battery Service 0x180F, level 0x2A19).
 //!
-//! Event emitted to the UI: "battery" { kind: "trainer"|"hr"|"controller", id, level }  (level 0..=100)
+//! Event emitted to the UI: "battery" { kind: "trainer"|"meter"|"hr"|"controller", id, level }  (level 0..=100)
 //! Devices without the service (many trainers) simply never emit it.
 
 use btleplug::api::{bleuuid::uuid_from_u16, CharPropFlags, Peripheral as _};

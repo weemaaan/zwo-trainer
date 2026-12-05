@@ -7,6 +7,7 @@
 // (renderProfileChip; a new rider opens Settings), and through actions.js, devices.js and connections.js,
 // which import app.js. Safe because nothing from those modules is used while this module is evaluated, only
 // inside functions that run after boot.
+import { isWebhook } from '../hass.js';
 import { ZONES } from '../render.js';
 import { invoke } from '../ble.js';
 import { t, LOCALES, systemLocale, coerceLocale, fmtLocale } from '../i18n/index.js';
@@ -170,8 +171,12 @@ function settingsAppTab(s) {
       <h3>${tHtml('workoutsFolder')}</h3>
       <div class="folder-row"><code>${library.root}</code><button class="btn ghost sm" data-act="dir">${tHtml('changeDots')}</button><button class="btn ghost sm" data-act="rescan" title="${tText('rescanTitle')}">${tHtml('rescan')}</button></div>
       <h3>${tHtml('devices')}</h3>
-      <div class="dev-sum"><p class="muted small">${tHtml('devicesSummary', { trainer: devs.trainer?.name || none, hr: devs.hr?.name || none, shifter: (devs.controllers || []).map((c) => c.name).join(' + ') || none })}</p><button class="btn ghost sm" data-act="devices">${tHtml('manageDevices')}</button></div>
+      <div class="dev-sum"><p class="muted small">${tHtml('devicesSummary', { trainer: devs.trainer?.name || none, meter: devs.meter?.name || none, hr: devs.hr?.name || none, shifter: (devs.controllers || []).map((c) => c.name).join(' + ') || none })}</p><button class="btn ghost sm" data-act="devices">${tHtml('manageDevices')}</button></div>
       ${updPrefs.available && html`<h3>${tHtml('updates')}</h3><div class="form upd-form"><div class="frow">${checkField('updAuto', updPrefs.auto !== false, tHtml('updAuto'))}<button class="btn ghost sm" data-act="upd-check">${tHtml('checkNow')}</button></div></div>`}
+      <h3>${tHtml('hass')} <small class="muted">${tHtml('hassHint')}</small></h3>
+      <div class="form">${checkField('hassOn', s.hass?.on, tHtml('hassOn'))}</div>
+      <div class="hass-row"><input type="text" name="hassUrl" value="${s.hass?.url || ''}" placeholder="http://homeassistant.local:8123/api/webhook/…" aria-label="${tText('hassUrl')}" aria-describedby="err-hassUrl" autocomplete="off" spellcheck="false"><button class="btn ghost sm" data-act="hass-test">${tHtml('hassTest')}</button></div>
+      <p class="field-err" id="err-hassUrl" hidden></p>
       <h3>${tHtml('about')}</h3>
       <p class="muted small">zwoTrainer <span id="app-ver"></span> · ${tHtml('mitLicense')} · © 2026 SteffenR</p>
       <p class="about-links small">${ABOUT_LINKS.map(([url, l], i) => html`${i > 0 && html`<span aria-hidden="true"> · </span>`}<a href="#" class="link" data-act="link" data-url="${url}">${tHtml(l)}</a>`)}</p>`;
@@ -283,6 +288,15 @@ function bindSettingsFields(s, { save, savedOk, svcs, targets }) {
   f('beepDirection').disabled = !s.beeps;
   f('beeps').addEventListener('change', (e) => { f('beepDirection').disabled = !e.target.checked; });
   f('garminAuto').onchange = (e) => { s.garmin = { ...(s.garmin || {}), autoOpen: e.target.checked }; save(); };
+  // Home Assistant: the address is checked when the field is left; sending needs the box ticked too
+  const hassUrl = f('hassUrl');
+  f('hassOn').onchange = (e) => { s.hass = { ...(s.hass || {}), on: e.target.checked }; save(); };
+  hassUrl.addEventListener('change', () => {
+    const url = hassUrl.value.trim();
+    const msg = url && !isWebhook(url) ? t('errHassUrl') : '';
+    showErr('hassUrl', msg, [hassUrl]);
+    if (!msg) { s.hass = { ...(s.hass || {}), url }; save(); }
+  });
   const updAuto = f('updAuto');
   if (updAuto) updAuto.onchange = () => invoke('update_prefs', { auto: updAuto.checked }).then((p) => { setUpdPrefs(p); savedOk(); }).catch((err) => toast(String(err)));
 
@@ -348,6 +362,14 @@ function settingsActions(svcs) {
     },
     link: (el) => openExternal('open_link', { url: el.dataset.url }),
     devices: () => { closeModal(); devicesMenu($('#btn-devices')); },
+    'hass-test': async (el) => {
+      const url = $('[name=hassUrl]', modal).value.trim();
+      if (!isWebhook(url)) return toast(t('errHassUrl'));
+      try {
+        await busy(el, t('checking'), () => invoke('hass_send', { url, payload: { state: 'test' } }));
+        toast(t('hassSent'));
+      } catch (err) { toast(t('hassFailed', { e: String(err) })); }
+    },
     'upd-check': async (el) => { const u = await busy(el, t('checking'), () => checkUpdate(false)); if (u && !ride) closeModal(); },
     dir: async () => { await pickDir(); openSettings('app'); },
     rescan: async (el) => {

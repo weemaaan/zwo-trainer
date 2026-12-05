@@ -2,6 +2,7 @@ mod battery;
 mod ble;
 mod fit;
 mod garmin;
+mod hass;
 mod library;
 mod obc;
 mod ride_window;
@@ -96,6 +97,12 @@ fn update_status(handle: tauri::AppHandle, app: State<'_, App>) -> Value {
 #[tauri::command]
 fn sync_targets() -> Vec<Value> {
     sync::targets()
+}
+
+/// Send live ride data to the rider's Home Assistant webhook.
+#[tauri::command]
+async fn hass_send(url: String, payload: Value) -> Res<()> {
+    hass::post(&url, &payload).await
 }
 
 /// Choose the sync folder ({ provider, dir, auto }) or switch sync off (provider "off").
@@ -270,22 +277,28 @@ fn in_activities(dir: &Path, path: &Path) -> Res<PathBuf> {
 }
 
 /// Encode a finished ride as FIT and store it with the profile: a generic file
-/// (export) plus a Garmin-flavoured copy for Garmin Connect. Returns { path, garminPath, summary }.
+/// (export) plus a Garmin-flavoured copy for Garmin Connect. With power meter data both carry it
+/// as a developer field, and a third file
+/// (`.power2.fit`) holds the same ride with the meter's power. Returns { path, garminPath, summary }.
 #[tauri::command]
 async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
     let (bytes, summary) = fit::encode(&ride, fit::Flavor::Generic)?;
     let (garmin, _) = fit::encode(&ride, fit::Flavor::Garmin)?;
+    let meter = ride.meter_ride().map(|m| fit::encode(&m, fit::Flavor::Generic)).transpose()?;
     let profile = app.store.active_id();
     let dir = app.store.activities_dir(&profile);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let start = state::iso_from_unix(ride.samples[0].wall / 1000);
     let base = format!("{}_{}", start[..16].replace([':', 'T'], "-"), safe_name(&ride.name));
     // two rides started in the same minute must not share (and overwrite) one file
-    let stem = free_stem(&dir, &base, &[".fit", ".garmin.fit"]);
+    let stem = free_stem(&dir, &base, &[".fit", ".garmin.fit", ".power2.fit"]);
     let path = dir.join(format!("{stem}.fit"));
     let gpath = dir.join(format!("{stem}.garmin.fit"));
     write_bytes(&path, &bytes)?;
     write_bytes(&gpath, &garmin)?;
+    if let Some((bytes, _)) = meter {
+        write_bytes(&dir.join(format!("{stem}.power2.fit")), &bytes)?;
+    }
     Ok(json!({ "path": path.display().to_string(), "garminPath": gpath.display().to_string(), "summary": summary }))
 }
 
@@ -305,6 +318,15 @@ async fn export_activity(handle: tauri::AppHandle, app: State<'_, App>, path: St
     let Some(p) = rx.await.map_err(|e| e.to_string())? else { return Ok(None) };
     let dst = p.into_path().map_err(|e| e.to_string())?;
     std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+    // the power meter's file goes along, never over another file
+    let meter = src.with_extension("power2.fit");
+    if meter.is_file() {
+        let bytes = std::fs::read(&meter).map_err(|e| format!("{}: {e}", meter.display()))?;
+        let name = dst.with_extension("power2.fit");
+        if let (Some(folder), Some(name)) = (name.parent(), name.file_name().and_then(|n| n.to_str())) {
+            write_bytes(&garmin_copy_path(folder, name, &bytes), &bytes)?;
+        }
+    }
     Ok(Some(dst.display().to_string()))
 }
 
@@ -768,6 +790,7 @@ pub fn run() {
             rename_profile,
             edit_profile,
             sync_targets,
+            hass_send,
             sync_config,
             sync_now,
             pick_sync_dir,

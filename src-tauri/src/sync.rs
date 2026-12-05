@@ -63,6 +63,7 @@ fn strip_local(p: &Value) -> Value {
     if let Some(s) = p["settings"].as_object_mut() {
         s.remove("devices");
         s.remove("zwoDir");
+        s.remove("hass");
         if let Some(g) = s.get_mut("garmin").and_then(Value::as_object_mut) {
             g.remove("folder");
         }
@@ -72,7 +73,7 @@ fn strip_local(p: &Value) -> Value {
 
 /// Copy this Mac's local settings from `local` into `p`.
 fn keep_local(p: &mut Value, local: &Value) {
-    for k in ["devices", "zwoDir"] {
+    for k in ["devices", "zwoDir", "hass"] {
         if let Some(v) = local["settings"].get(k) {
             p["settings"][k] = v.clone();
         }
@@ -465,11 +466,15 @@ mod tests {
         let mut remote = prof("Me renamed", "2026-10-02T10:00:00Z", &["2026-09-05T00:00:00Z"]);
         remote["settings"]["zwoDir"] = json!("/theirs");
         remote["settings"]["devices"] = json!({});
+        local["settings"]["hass"] = json!({ "on": true, "url": "mine" });
+        remote["settings"]["hass"] = json!({ "on": false, "url": "theirs" });
         local["settings"]["ftp"] = json!(240);
         let m = merge(&local, &remote);
         assert_eq!(m["name"], "Me renamed");
         assert_eq!(m["settings"]["ftp"], 250);
         assert_eq!(m["settings"]["zwoDir"], "/mine");
+        assert_eq!(m["settings"]["hass"]["url"], "mine");
+        assert!(strip_local(&local)["settings"].get("hass").is_none()); // never in the sync folder
         assert_eq!(m["settings"]["devices"]["trainer"]["id"], "x");
         assert_eq!(m["history"].as_array().unwrap().len(), 2);
         assert_eq!(m["history"][0]["at"], "2026-09-05T00:00:00Z");

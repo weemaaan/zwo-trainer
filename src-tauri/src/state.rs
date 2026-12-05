@@ -31,7 +31,7 @@ fn default_settings() -> Value {
         "mode": "plans",
         "zwoDir": default_zwo_dir(),
         "devices": {},
-        "overlay": { "power": true, "cadence": false, "hr": true },
+        "overlay": { "power": true, "power2": true, "cadence": false, "hr": true },
         "bests": {},
         "garmin": { "autoOpen": false }
     })
@@ -258,7 +258,7 @@ impl Store {
             let id = new_id();
             let mut p = default_profile(&id, &name);
             let active = doc["activeProfile"].as_str().unwrap_or_default().to_string();
-            for k in ["zwoDir", "theme", "language", "devices", "beeps", "beepDirection", "endChime"] {
+            for k in ["zwoDir", "theme", "language", "devices", "hass", "beeps", "beepDirection", "endChime"] {
                 if let Some(v) = doc["profiles"][&active]["settings"].get(k) {
                     p["settings"][k] = v.clone();
                 }

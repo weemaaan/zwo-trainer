@@ -4,7 +4,7 @@
 // Reassigned bindings (state, library, profiles, ride, justDone, pointerFocused) are live exports: read them
 // from any module, change them only through setState() / setLibrary() / setProfiles() / setRide() /
 // setJustDone() / setPointerFocused(). lastRidden is rebuilt by indexHistory().
-import { Trainer, HeartRate, Controllers } from './ble.js';
+import { Trainer, HeartRate, PowerMeter, Controllers } from './ble.js';
 import { DEFAULT_SHIFTING } from './vshift.js';
 import { motionOK } from './render.js';
 import { t, fmtLocale } from './i18n/index.js';
@@ -13,7 +13,7 @@ import { html, tHtml, mount } from './html.js';
 export {
   OS, PLAT, $, $$, setText, setAttr, setHtml, params, SPEED,
   library, setLibrary, state, setState, profiles, setProfiles, lastRidden, indexHistory, lastRiddenText,
-  live, fresh, trainer, hrm, ctrls,
+  live, fresh, noteReadings, avg3s, trainer, meter, hrm, ctrls,
   shifting, bounds, ftp, maxHr, weight, wkg, mode, planById, allWorkouts, workoutInfo, folderOf, indexLibrary,
   relDate, planProgress, ride, setRide, justDone, setJustDone, pointerFocused, setPointerFocused, restartAnim,
   modal, onDialogEnd, openModal, closeModal, confirmDialog, choiceDialog, announce, toast, rovingKey,
@@ -62,7 +62,7 @@ const SPEED = Math.max(1, Number(params.get('speed')) || 1); // dev: fast-forwar
 // ------------------------------------------------------------------ state
 let library = { plans: [], singles: [], root: '' };
 let state = null;         // the active profile: { id, name, settings, activePlan, plans, history }
-const live = { power: null, cadence: null, speed: null, hr: null, at: {} };
+const live = { power: null, cadence: null, speed: null, hr: null, power2: null, balance2: null, recent: {}, at: {} };
 const setLibrary = (l) => { library = l; };
 const setState = (p) => { state = p; };
 let profiles = [];        // [{ id, name }]
@@ -70,6 +70,7 @@ let lastRidden = new Map(); // file -> { at, count }
 const setProfiles = (p) => { profiles = p; };
 
 const trainer = new Trainer();
+const meter = new PowerMeter();
 const hrm = new HeartRate();
 const ctrls = new Controllers();
 const shifting = () => ({ ...DEFAULT_SHIFTING, ...(state.settings.shifting || {}) });
@@ -133,6 +134,22 @@ function lastRiddenText(file) {
 
 // treat values older than 4 s as missing
 const fresh = (k) => (Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null);
+
+// Power and balance are shown as 3 s averages, for steadier figures on screen. Only the display uses
+// them: recording, ERG and the ride logic work from the latest readings (`fresh`).
+const AVG_MS = 3000;
+function noteReadings(at, d) {
+  for (const k of ['power', 'power2', 'balance2']) {
+    if (d[k] === undefined) continue;
+    const kept = (live.recent[k] || []).filter((r) => at - r.at < AVG_MS);
+    // balance means nothing without power, so it empties as soon as the pedalling stops
+    live.recent[k] = k === 'balance2' && !(d.power2 > 0) ? [] : [...kept, { at, v: d[k] }];
+  }
+}
+function avg3s(k) {
+  const recent = (live.recent[k] || []).filter((r) => Date.now() - r.at < AVG_MS);
+  return recent.length ? recent.reduce((sum, r) => sum + r.v, 0) / recent.length : null;
+}
 
 // The ride on screen (a Ride from ride/ride.js), or null.
 let ride = null;

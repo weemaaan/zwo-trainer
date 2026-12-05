@@ -38,16 +38,17 @@ zwoTrainer is a spare-time project and stays free software. If it is useful to y
 6. [FTP tests](#ftp-tests)
 7. [Riding a workout](#riding-a-workout)
 8. [Devices](#devices)
-9. [Virtual shifting & controllers](#virtual-shifting--controllers)
-10. [Ride history, FIT files, Garmin & Strava](#ride-history-fit-files-garmin--strava)
-11. [Riders](#riders)
-12. [Profile sync](#profile-sync)
-13. [Settings](#settings)
-14. [Zones & intensity](#zones--intensity)
-15. [Where your data lives](#where-your-data-lives)
-16. [Troubleshooting](#troubleshooting)
-17. [For developers](#for-developers)
-18. [License](#license)
+9. [Home Assistant](#home-assistant)
+10. [Virtual shifting & controllers](#virtual-shifting--controllers)
+11. [Ride history, FIT files, Garmin & Strava](#ride-history-fit-files-garmin--strava)
+12. [Riders](#riders)
+13. [Profile sync](#profile-sync)
+14. [Settings](#settings)
+15. [Zones & intensity](#zones--intensity)
+16. [Where your data lives](#where-your-data-lives)
+17. [Troubleshooting](#troubleshooting)
+18. [For developers](#for-developers)
+19. [License](#license)
 
 ---
 
@@ -85,7 +86,7 @@ To build it yourself, see [docs/development.md](docs/development.md).
 
 1. **Workouts folder.** zwoTrainer reads `~/Downloads/zwo` by default; change it under **Settings → App → Workouts folder**. Sub-folders with a weekly schedule are plans, other sub-folders are collections, and loose `.zwo` files in the root are single workouts.
 2. **Your numbers.** Under **Settings → Rider** enter FTP, max heart rate and weight. Weight is needed for W/kg, VO2max and virtual shifting.
-3. **Devices.** Click the **Bluetooth** button in the top bar and connect your trainer, heart-rate strap and, optionally, a Zwift controller. They reconnect automatically next time.
+3. **Devices.** Click the **Bluetooth** button in the top bar and connect your trainer, heart-rate strap and, optionally, a second power meter (**Power2**) and a Zwift controller. They reconnect automatically next time.
 4. **Ride.** Pick a plan and press **Start plan**, or switch to **Workouts** and ride anything. The workout starts when you pedal, or press **Space**.
 
 No hardware at hand? Each device dialog has **Use simulator**.
@@ -98,7 +99,7 @@ Settings has four tabs: **Rider** (FTP, heart rate, weight, bests, zones), **Rid
 
 Left: logo and the **Plans / Workouts / FTP Tests** switch. Right: **Devices**, **Ride history**, **Settings** and the **rider avatar**.
 
-- **Devices** (Bluetooth icon): three dots show trainer, heart rate and shifter (green connected, amber connecting, grey off). The menu lists each device with *Connect / Change*. Devices that report a battery (most heart-rate straps and controllers, a few trainers) show it there: green from 40 %, amber from 16 %, red at 15 % or less.
+- **Devices** (Bluetooth icon): four dots show trainer, Power2, heart rate and shifter (green connected, amber connecting, grey off). The menu lists each device with *Connect / Change*. Devices that report a battery (most heart-rate straps and controllers, a few trainers) show it there: green from 40 %, amber from 16 %, red at 15 % or less.
 - **Ride history** (calendar with a check mark): every ride, with uploads and FIT export.
 - **Settings** (gear): rider data, app preferences (including light/dark) and connections.
 - **Avatar:** switch, add or edit riders.
@@ -240,7 +241,7 @@ The summary shows time, average power, NP, average HR, cadence and energy, then 
 | Device | Supported |
 |---|---|
 | Smart trainer | Bluetooth **FTMS** (Zwift Hub, Wahoo KICKR, Tacx, Elite, Saris, JetBlack, …), with ERG and flat-road simulation |
-| Power meter | Bluetooth **Cycling Power**, power only (no ERG) |
+| Power meter | Bluetooth **Cycling Power**, power only (no ERG): as the only power source (pair as **trainer**), or next to a smart trainer (pair as **Power2**) |
 | Heart rate | any Bluetooth strap or watch broadcasting HR |
 | Controllers | **Zwift Ride**, **Zwift Click (v1/v2)**, **Zwift Play**, **OpenBikeControl** controllers and bridge apps (e.g. BikeControl) over Bluetooth |
 
@@ -249,6 +250,27 @@ The summary shows time, average power, NP, average HR, cadence and energy, then 
 - **One connection only:** close Zwift and other training apps first, because most trainers and controllers accept just one connection.
 
 ---
+
+## Home Assistant
+
+zwoTrainer can send live ride data to [Home Assistant](https://www.home-assistant.io/), for example to colour a light by power zone or set a fan speed from your heart rate. [`docs/home-assistant/zwotrainer.yaml`](docs/home-assistant/zwotrainer.yaml) is a ready-made package with the sensors and both automations; its first lines say how to install it. Or build your own:
+
+1. In Home Assistant, create an automation or trigger-based sensor with a **webhook** trigger. Use a long, random webhook ID: anyone who knows it can send data to it.
+2. In zwoTrainer, open **Settings → App → Home Assistant**, enter `http://homeassistant.local:8123/api/webhook/<your ID>` and tick **Send power, heart rate and cadence during rides**.
+3. **Send test** posts `{"state": "test"}`. Home Assistant accepts requests for unknown webhook IDs too, so check that your automation or sensor reacted.
+
+While the ride screen is open the app posts JSON every 2 seconds while riding, every 5 seconds otherwise, and at once when the state changes:
+
+| Field | Meaning |
+|---|---|
+| `state` | `ready`, `riding`, `paused`, `finished` (or `test`) |
+| `power`, `power_meter` | trainer and Power2 watts, 3 s average |
+| `balance_left` | left share in percent (meters that report it) |
+| `heart_rate`, `heart_rate_percent` | bpm, and percent of max HR |
+| `cadence`, `target_power` | rpm, watts |
+| `ftp_percent`, `zone` | trainer power as percent of FTP, and its zone 1–5 |
+
+A value without a current reading is `null`. If Home Assistant can't be reached the ride carries on and nothing is retried. The setting stays on this computer (it isn't synced).
 
 ## Virtual shifting & controllers
 
@@ -268,7 +290,7 @@ The summary shows time, average power, NP, average HR, cadence and energy, then 
 
 ## Ride history, FIT files, Garmin & Strava
 
-Every finished ride is saved as a **FIT file** with one lap per workout segment, including power, cadence, heart rate, speed/distance, NP, IF and TSS. **Ride history** lists all rides with *Garmin* upload and *FIT* export.
+Every finished ride is saved as a **FIT file** with one lap per workout segment, including power, cadence, heart rate, speed/distance, NP, IF and TSS. With a power meter paired next to the trainer, the ride screen shows % of FTP and the meter's watts with its difference from the turbo, a meter line on the workout graph, plus left/right balance (all as 3 s averages). The current segment also shows its average turbo watts, meter watts, difference and left/right balance, and the next-segment panel a countdown, the zone name and the two segments after it (the averages and the later segments appear when the window has room). The meter's power (and left/right balance, if it sends one) is saved in each record of the ride's FIT file as a developer field named **Power2** (the main power stays the trainer's), and also as a second FIT file (`.power2.fit`, same timestamps) for comparison; **FIT** export writes both files. **Ride history** lists all rides with *Garmin* upload and *FIT* export.
 
 ### Garmin Connect
 

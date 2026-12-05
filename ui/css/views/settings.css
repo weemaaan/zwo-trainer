@@ -36,6 +36,11 @@ dialog.settings {
   & input { width: 70px; text-align: right; padding: 6px 10px; }
   & span:last-child { color: var(--muted); display: flex; align-items: center; gap: 6px; }
 }
+/* App → Home Assistant webhook address + test button */
+.hass-row {
+  display: flex; gap: 8px; margin-top: 8px;
+  & input { flex: 1; min-width: 0; }
+}
 /* App → workouts folder / Garmin folder */
 .folder-row {
   display: flex; align-items: center; gap: 8px; margin: 10px 0 4px;

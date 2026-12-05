@@ -16,7 +16,7 @@ class Emitter {
   emit(ev, data) { (this.handlers[ev] || []).forEach((fn) => fn(data)); }
 }
 
-/** A Bluetooth device role (trainer or heart-rate monitor): connection state mirrored from Rust
+/** A Bluetooth device role (trainer, power meter or heart-rate monitor): connection state mirrored from Rust
  * events, connect/disconnect via commands, and a simulator for ?sim=1. */
 class Device extends Emitter {
   constructor(kind) {
@@ -128,6 +128,12 @@ export class Trainer extends Device {
   }
 }
 
+/** A power meter used next to the trainer: a second power source (`power2`). It never controls
+ * anything, and there is no simulator for it. */
+export class PowerMeter extends Device {
+  constructor() { super('meter'); }
+}
+
 /** Heart-rate monitor (or a watch broadcasting HR). */
 export class HeartRate extends Device {
   constructor() { super('hr'); }
@@ -154,8 +160,9 @@ export class Controllers extends Emitter {
 }
 
 /** Wire Rust events to the device objects. Sensor data from real devices goes to `onData`. */
-export async function bindNative(trainer, hrm, onData, ctrls, onButton, onBattery) {
-  await listen('device-status', (s) => (s.kind === 'controller' ? ctrls?.onStatus(s) : (s.kind === 'trainer' ? trainer : hrm).onStatus(s)));
+export async function bindNative(trainer, meter, hrm, onData, ctrls, onButton, onBattery) {
+  const sensors = { trainer, meter, hr: hrm };
+  await listen('device-status', (s) => (s.kind === 'controller' ? ctrls?.onStatus(s) : sensors[s.kind]?.onStatus(s)));
   await listen('button', (e) => onButton?.(e.button, e.device, e.erg));
   await listen('battery', (e) => onBattery?.(e));
   await listen('ctrl-raw', (e) => ctrls?.emit('raw', e));

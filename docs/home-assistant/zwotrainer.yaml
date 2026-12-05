@@ -1,0 +1,197 @@
+# zwoTrainer → Home Assistant: sensors, a fan and a light.
+#
+# Install
+#   1. Replace CHANGE_ME below with a long random ID (letters and digits, 20 or more).
+#   2. Put your fan and light entity IDs on the two lines marked <-- (delete an automation you don't want).
+#   3. Save as /config/packages/zwotrainer.yaml and make sure configuration.yaml has:
+#        homeassistant:
+#          packages: !include_dir_named packages
+#   4. Check the configuration (Developer tools), then restart Home Assistant.
+#   5. zwoTrainer → Settings → App → Home Assistant:
+#        http://homeassistant.local:8123/api/webhook/<your ID>
+
+template:
+  - triggers:
+      - trigger: webhook
+        webhook_id: CHANGE_ME
+        allowed_methods: [POST]
+        local_only: true
+    sensor:
+      - name: zwoTrainer state
+        unique_id: zwotrainer_state
+        state: "{{ trigger.json.get('state') }}"
+      - name: zwoTrainer power
+        unique_id: zwotrainer_power
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: "{{ trigger.json.get('power') }}"
+      - name: zwoTrainer power meter
+        unique_id: zwotrainer_power_meter
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: "{{ trigger.json.get('power_meter') }}"
+      - name: zwoTrainer balance left
+        unique_id: zwotrainer_balance_left
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ trigger.json.get('balance_left') }}"
+      - name: zwoTrainer heart rate
+        unique_id: zwotrainer_heart_rate
+        unit_of_measurement: bpm
+        state_class: measurement
+        state: "{{ trigger.json.get('heart_rate') }}"
+      - name: zwoTrainer heart rate percent
+        unique_id: zwotrainer_heart_rate_percent
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ trigger.json.get('heart_rate_percent') }}"
+      - name: zwoTrainer cadence
+        unique_id: zwotrainer_cadence
+        unit_of_measurement: rpm
+        state_class: measurement
+        state: "{{ trigger.json.get('cadence') }}"
+      - name: zwoTrainer target power
+        unique_id: zwotrainer_target_power
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: "{{ trigger.json.get('target_power') }}"
+      - name: zwoTrainer FTP percent
+        unique_id: zwotrainer_ftp_percent
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ trigger.json.get('ftp_percent') }}"
+      - name: zwoTrainer zone
+        unique_id: zwotrainer_zone
+        state: "{{ trigger.json.get('zone') }}"
+      # Fan speed: from heart rate (% of max), or from the power zone without a strap. Change to taste.
+      - name: zwoTrainer fan level
+        unique_id: zwotrainer_fan_level
+        unit_of_measurement: "%"
+        state: >
+          {% set hr = trigger.json.get('heart_rate_percent') %}
+          {% set zone = trigger.json.get('zone') %}
+          {% if trigger.json.get('state') not in ['ready', 'riding', 'paused'] %}
+            0
+          {% elif hr is not none %}
+            {{ 100 if hr >= 80 else 75 if hr >= 70 else 50 if hr >= 60 else 25 }}
+          {% elif zone is not none %}
+            {{ {1: 25, 2: 50, 3: 75}.get(zone, 100) }}
+          {% else %}
+            25
+          {% endif %}
+    binary_sensor:
+      # On while the ride screen is open. Turns off when the ride ends, or 30 s after the app goes quiet.
+      - name: zwoTrainer session
+        unique_id: zwotrainer_session
+        device_class: running
+        state: "{{ trigger.json.get('state') in ['ready', 'riding', 'paused'] }}"
+        auto_off: "00:00:30"
+
+automation:
+  - id: zwotrainer_fan
+    alias: zwoTrainer fan
+    mode: queued
+    variables:
+      fan: fan.bike_fan # <-- your fan
+    triggers:
+      # a new level has to hold for 10 s, so the fan doesn't hunt
+      - trigger: state
+        entity_id: sensor.zwotrainer_fan_level
+        to: ~
+        for: "00:00:10"
+        id: level
+      - trigger: state
+        entity_id: binary_sensor.zwotrainer_session
+        to: "on"
+        id: start
+      # keep cooling for 3 minutes after the ride
+      - trigger: state
+        entity_id: binary_sensor.zwotrainer_session
+        from: "on"
+        to: "off"
+        for: "00:03:00"
+        id: stop
+    actions:
+      - choose:
+          - conditions: "{{ trigger.id == 'stop' }}"
+            sequence:
+              - action: fan.turn_off
+                target:
+                  entity_id: "{{ fan }}"
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.zwotrainer_session
+                state: "on"
+              - "{{ states('sensor.zwotrainer_fan_level') | int(0) > 0 }}"
+            sequence:
+              - action: fan.turn_on
+                target:
+                  entity_id: "{{ fan }}"
+                data:
+                  percentage: "{{ states('sensor.zwotrainer_fan_level') | int }}"
+      # A fan on a smart plug can only be on or off: replace both fan actions above with
+      # switch.turn_on / switch.turn_off.
+
+  - id: zwotrainer_light
+    alias: zwoTrainer zone light
+    mode: queued
+    variables:
+      light: light.pain_cave # <-- your colour light
+      brightness: 80
+      # the app's zone colours (zone 1 is grey on screen: white on a light)
+      colours:
+        "1": [255, 255, 255]
+        "2": [51, 140, 255]
+        "3": [89, 191, 89]
+        "4": [255, 204, 63]
+        "5": [255, 102, 57]
+    triggers:
+      - trigger: state
+        entity_id: sensor.zwotrainer_zone
+        to: ~
+        for: "00:00:10"
+        id: zone
+      - trigger: state
+        entity_id: binary_sensor.zwotrainer_session
+        to: "on"
+        id: start
+      - trigger: state
+        entity_id: binary_sensor.zwotrainer_session
+        from: "on"
+        to: "off"
+        for: "00:01:00"
+        id: stop
+    actions:
+      - choose:
+          # the ride is over: put the light back as it was
+          - conditions: "{{ trigger.id == 'stop' }}"
+            sequence:
+              - condition: "{{ states.scene.zwotrainer_before is not none }}"
+              - action: scene.turn_on
+                target:
+                  entity_id: scene.zwotrainer_before
+              - action: scene.delete
+                target:
+                  entity_id: scene.zwotrainer_before
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.zwotrainer_session
+                state: "on"
+            sequence:
+              # remember the light once per ride (a quick restart keeps the first memory)
+              - if: "{{ states.scene.zwotrainer_before is none }}"
+                then:
+                  - action: scene.create
+                    data:
+                      scene_id: zwotrainer_before
+                      snapshot_entities: "{{ [light] }}"
+              - condition: "{{ states('sensor.zwotrainer_zone') in colours }}"
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ light }}"
+                data:
+                  rgb_color: "{{ colours[states('sensor.zwotrainer_zone')] }}"
+                  brightness_pct: "{{ brightness }}"

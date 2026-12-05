@@ -15,6 +15,15 @@ pub struct Sample {
     /// wall clock, unix milliseconds
     pub wall: i64,
     pub p: Option<f64>,
+    /// power from a separate power meter, recorded next to the trainer's `p`
+    #[serde(default)]
+    pub p2: Option<f64>,
+    /// left share of the power meter's power in percent
+    #[serde(default)]
+    pub b2: Option<f64>,
+    /// balance for FIT's own left/right field; only set in the power meter's file (`meter_ride`)
+    #[serde(skip)]
+    pub lr: Option<f64>,
     pub c: Option<f64>,
     pub hr: Option<f64>,
     /// speed in km/h
@@ -22,6 +31,21 @@ pub struct Sample {
     /// workout segment index (laps are split on changes)
     #[serde(default)]
     pub seg: Option<i64>,
+}
+
+impl Ride {
+    /// The same ride with the power meter's readings as its power, for a second file to compare
+    /// against the trainer's. `None` when no power meter data was recorded.
+    pub fn meter_ride(&self) -> Option<Ride> {
+        self.samples.iter().any(|s| s.p2.is_some()).then(|| {
+            let mut ride = self.clone();
+            for s in &mut ride.samples {
+                s.p = s.p2;
+                s.lr = s.b2;
+            }
+            ride
+        })
+    }
 }
 
 /// One planned workout segment (written as a FIT workout_step).
@@ -50,6 +74,12 @@ pub struct Ride {
 
 /// FIT devices and Garmin Connect cap workouts at 100 steps; longer ones keep only the name.
 const MAX_STEPS: usize = 100;
+/// Name of the developer field that carries the power meter's readings in each record.
+const METER_FIELD: &str = "Power2";
+/// Developer field with the left share of that power, in percent.
+const BALANCE_FIELD: &str = "Power2 Balance L";
+/// Identifies zwoTrainer as the source of its developer fields (any fixed 16 bytes).
+const APP_ID: &[u8; 16] = b"zwoTrainer-meter";
 /// Longest workout name written (bytes, without the terminating NUL).
 const MAX_NAME: usize = 63;
 
@@ -62,6 +92,8 @@ enum V {
     U32z(Option<u32>),
     /// NUL-terminated UTF-8 string (the bytes include the terminator)
     Str(Vec<u8>),
+    /// fixed-length byte array
+    Bytes(Vec<u8>),
 }
 
 impl V {
@@ -73,6 +105,7 @@ impl V {
             V::U32(_) => (4, 0x86),
             V::U32z(_) => (4, 0x8C),
             V::Str(b) => (b.len() as u8, 0x07),
+            V::Bytes(b) => (b.len() as u8, 0x0D),
         }
     }
     fn write(&self, out: &mut Vec<u8>) {
@@ -81,7 +114,7 @@ impl V {
             V::U16(v) => out.extend(v.unwrap_or(0xFFFF).to_le_bytes()),
             V::U32(v) => out.extend(v.unwrap_or(0xFFFF_FFFF).to_le_bytes()),
             V::U32z(v) => out.extend(v.unwrap_or(0).to_le_bytes()),
-            V::Str(b) => out.extend(b),
+            V::Str(b) | V::Bytes(b) => out.extend(b),
         }
     }
     /// A FIT string: trimmed, cut to `max` bytes on a character boundary, NUL-terminated.
@@ -109,14 +142,25 @@ impl Writer {
 
     /// Write one message; emits a definition record first if the local type's layout changed.
     fn msg(&mut self, local: u8, global: u16, fields: &[(u8, V)]) {
+        self.msg_dev(local, global, fields, &[]);
+    }
+
+    /// `msg` with developer fields (number, value) of developer data index 0 after the native ones.
+    fn msg_dev(&mut self, local: u8, global: u16, fields: &[(u8, V)], dev: &[(u8, V)]) {
         let sig: Vec<(u16, u8, u8)> = std::iter::once((global, 0, 0))
             .chain(fields.iter().map(|(n, v)| {
                 let (size, base) = v.base();
                 (*n as u16, size, base)
             }))
+            // marked in the upper byte, so they never look like native fields
+            .chain(dev.iter().map(|(n, v)| {
+                let (size, base) = v.base();
+                (0x100 | *n as u16, size, base)
+            }))
             .collect();
         if self.defs.get(&local) != Some(&sig) {
-            self.data.push(0x40 | local);
+            // 0x20: the definition also lists developer fields
+            self.data.push(0x40 | local | if dev.is_empty() { 0 } else { 0x20 });
             self.data.push(0); // reserved
             self.data.push(0); // little endian
             self.data.extend(global.to_le_bytes());
@@ -125,10 +169,16 @@ impl Writer {
                 let (size, base) = v.base();
                 self.data.extend([*n, size, base]);
             }
+            if !dev.is_empty() {
+                self.data.push(dev.len() as u8);
+                for (n, v) in dev {
+                    self.data.extend([*n, v.base().0, 0]); // field number, size, developer data index
+                }
+            }
             self.defs.insert(local, sig);
         }
         self.data.push(local);
-        for (_, v) in fields {
+        for (_, v) in fields.iter().chain(dev) {
             v.write(&mut self.data);
         }
     }
@@ -315,6 +365,34 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
             ]);
         }
     }
+    // a second power source goes into every record as a developer field, described once up front
+    let has_meter = s.iter().any(|x| x.p2.is_some());
+    if has_meter {
+        // developer_data_id
+        w.msg(8, 207, &[(1, V::Bytes(APP_ID.to_vec())), (3, V::U8(Some(0)))]);
+        // field_description
+        w.msg(9, 206, &[
+            (0, V::U8(Some(0))),                // developer_data_index
+            (1, V::U8(Some(0))),                // field_definition_number
+            (2, V::U8(Some(0x84))),             // fit_base_type_id = uint16
+            (3, V::text(METER_FIELD, MAX_NAME)), // field_name
+            (8, V::text("watts", MAX_NAME)),    // units
+            (14, V::U16(Some(20))),             // native_mesg_num = record
+        ]);
+    }
+    let has_balance = s.iter().any(|x| x.b2.is_some());
+    if has_balance {
+        w.msg(9, 206, &[
+            (0, V::U8(Some(0))),
+            (1, V::U8(Some(1))),
+            (2, V::U8(Some(0x02))),             // fit_base_type_id = uint8
+            (3, V::text(BALANCE_FIELD, MAX_NAME)),
+            (8, V::text("%", MAX_NAME)),
+            (14, V::U16(Some(20))),
+        ]);
+    }
+    // FIT's left_right_balance: bit 7 says the percentage (bits 0–6) is the right side's
+    let has_lr = s.iter().any(|x| x.lr.is_some());
     // timer start
     w.msg(2, 21, &[(253, V::U32(Some(start))), (0, V::Enum(Some(0))), (1, V::Enum(Some(0)))]);
 
@@ -338,14 +416,23 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
         dist += inc;
         total.add(smp, inc);
         lap.add(smp, inc);
-        w.msg(1, 20, &[
+        let mut meter: Vec<(u8, V)> = has_meter.then(|| (0, V::U16(u16o(smp.p2.filter(|p| *p >= 0.0))))).into_iter().collect();
+        let percent = |v: Option<f64>| v.filter(|v| (0.0..=100.0).contains(v)).map(|v| v.round() as u8);
+        if has_balance {
+            meter.push((1, V::U8(percent(smp.b2))));
+        }
+        let mut native = vec![
             (253, V::U32(Some(t))),
             (3, V::U8(u8o(smp.hr.filter(|h| *h > 0.0)))),
             (4, V::U8(u8o(smp.c))),
             (5, V::U32(Some((dist * 100.0).round() as u32))),
             (6, V::U16(smp.v.map(|v| (v / 3.6 * 1000.0).round().clamp(0.0, 65534.0) as u16))),
             (7, V::U16(u16o(smp.p.filter(|p| *p >= 0.0)))),
-        ]);
+        ];
+        if has_lr {
+            native.push((30, V::U8(percent(smp.lr).map(|left| 0x80 | (100 - left)))));
+        }
+        w.msg_dev(1, 20, &native, &meter);
         prev_wall = smp.wall;
         prev_seg = smp.seg;
     }
@@ -439,6 +526,9 @@ mod tests {
             .map(|i| Sample {
                 wall: t0 + i * 1000,
                 p: Some(if i % 120 < 60 { 250.0 } else { 150.0 }),
+                p2: None,
+                b2: None,
+                lr: None,
                 c: Some(90.0),
                 hr: Some(130.0 + (i % 20) as f64),
                 v: Some(30.0),
@@ -509,6 +599,71 @@ mod tests {
         let (g, sum) = encode(&r, Flavor::Garmin).unwrap();
         assert_eq!(crc16(&g), 0);
         assert_eq!(sum.duration, 600);
+    }
+
+    #[test]
+    fn power_meter_ride() {
+        let mut r = sample_ride();
+        assert!(r.meter_ride().is_none(), "no power meter, no second file");
+        for s in r.samples.iter_mut().skip(1) {
+            s.p2 = s.p.map(|p| p + 10.0);
+        }
+        let m = r.meter_ride().unwrap();
+        assert_eq!(m.samples[0].p, None, "a gap in the meter data is never filled with trainer power");
+        assert_eq!(m.samples[1].p, Some(260.0));
+        assert_eq!(r.samples[1].p, Some(250.0), "the trainer ride is unchanged");
+        let (bytes, sum) = encode(&m, Flavor::Generic).unwrap();
+        assert_eq!(crc16(&bytes), 0);
+        assert_eq!(sum.avg_power, Some(210));
+        if let Ok(p) = std::env::var("FIT_TEST_OUT") {
+            std::fs::write(format!("{p}.power2.fit"), &bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn power_meter_developer_field() {
+        let mut r = sample_ride();
+        let (plain, _) = encode(&r, Flavor::Generic).unwrap();
+        assert!(!plain.windows(METER_FIELD.len()).any(|w| w == METER_FIELD.as_bytes()));
+        for s in r.samples.iter_mut().skip(1) {
+            s.p2 = s.p.map(|p| p + 10.0);
+        }
+        for flavor in [Flavor::Generic, Flavor::Garmin] {
+            let (bytes, sum) = encode(&r, flavor).unwrap();
+            assert_eq!(crc16(&bytes), 0);
+            assert_eq!(sum.avg_power, Some(200), "the trainer stays the main power");
+            assert!(bytes.windows(METER_FIELD.len()).any(|w| w == METER_FIELD.as_bytes()));
+            // record definition with developer data
+            assert!(bytes.windows(5).any(|w| w == [0x61, 0, 0, 20, 0]));
+            if let Ok(p) = std::env::var("FIT_TEST_OUT") {
+                if flavor == Flavor::Generic {
+                    std::fs::write(format!("{p}.dual.fit"), &bytes).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn power_meter_balance() {
+        let mut r = sample_ride();
+        for s in r.samples.iter_mut().skip(1) {
+            s.p2 = s.p;
+            s.b2 = Some(47.0);
+        }
+        let has = |bytes: &[u8]| bytes.windows(BALANCE_FIELD.len()).any(|w| w == BALANCE_FIELD.as_bytes());
+        let (main, _) = encode(&r, Flavor::Generic).unwrap();
+        let meter = r.meter_ride().unwrap();
+        assert_eq!(meter.samples[1].lr, Some(47.0));
+        assert!(r.samples[1].lr.is_none(), "the trainer's file never claims the meter's balance as its own");
+        let (second, _) = encode(&meter, Flavor::Generic).unwrap();
+        for bytes in [&main, &second] {
+            assert_eq!(crc16(bytes), 0);
+            assert!(has(bytes));
+        }
+        if let Ok(p) = std::env::var("FIT_TEST_OUT") {
+            std::fs::write(format!("{p}.bal.fit"), &main).unwrap();
+            std::fs::write(format!("{p}.bal.power2.fit"), &second).unwrap();
+        }
     }
 
     #[test]

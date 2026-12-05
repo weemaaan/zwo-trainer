@@ -13,6 +13,7 @@ export const IC = {
   check: fixed(14, 2.6, '<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   download: fixed(16, 2.2, '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>'),
   // ride screen
+  balance: ic('<path d="M12 4v16M8 20h8M4 7h16M4 7l-3 6h6zM20 7l-3 6h6z"/>'),
   pulse: ic('<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>', ' style="opacity:.6"'),
   bolt: ic('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
   cad: ic('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2"/><path d="M12 10V3.5M13.7 13l4.6 4.6"/>'),

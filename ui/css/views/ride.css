@@ -36,7 +36,7 @@ body.riding {
 }
 .ride { position: fixed; inset: var(--topbar-h, 57px) 0 0 0; z-index: 20; background: var(--bg); display: grid; grid-template-rows: auto 1fr auto; gap: 14px; padding: 14px 18px 18px; overflow: auto; }
 
-.ride-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); gap: 14px; }
+.ride-top { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.75fr) minmax(0, .9fr); gap: 14px; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; position: relative; box-shadow: var(--shadow); }
 
 .seg {
@@ -73,6 +73,7 @@ body.riding {
   &.on i { opacity: 1; }
 }
 .ov-power.on i { background: var(--trace); }
+.ov-power2.on i { background: var(--meter); }
 .ov-cadence.on i { background: var(--cad); }
 .ov-hr.on i { background: var(--hrline); }
 .dg-tip { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: 8px 12px; font-size: var(--fs-md); display: flex; gap: 12px; align-items: center; box-shadow: var(--shadow-lg); max-width: calc(100% - 28px); }
@@ -197,6 +198,16 @@ body.riding {
   & > .ic { color: var(--text-2); margin-top: 1px; width: 19px; height: 19px; }
 }
 .m-txt { display: flex; flex-direction: column; min-width: 0; }
+.metric.wide { grid-column: 1 / -1; }
+.bal-values { display: flex; justify-content: space-between; gap: 12px; }
+/* left / right balance: fills from the centre; the faint band is within 1 point of even */
+.balbar {
+  position: relative; height: 8px; border-radius: var(--r-2xs); background: var(--track); margin-top: 6px;
+  & i { position: absolute; top: 0; bottom: 0; }
+  & .band { left: 45%; width: 10%; background: color-mix(in srgb, var(--ok) 22%, transparent); }
+  & .fill { left: 50%; width: 0; background: var(--ok); transition: left .4s, width .4s; }
+  & .mark { left: 50%; width: 2px; margin-left: -1px; top: -3px; bottom: -3px; background: var(--text); }
+}
 .m-val {
   display: flex; align-items: baseline; gap: 5px; white-space: nowrap; margin-top: 1px;
   & b {
@@ -217,7 +228,40 @@ body.riding {
   & .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; }
   & .band { position: absolute; top: -3px; bottom: -3px; border: 1.5px solid var(--text); border-radius: var(--r-2xs); opacity: .55; }
 }
-.live .gauge { max-width: 190px; align-self: center; }
+.live .gauge { max-width: clamp(170px, 23vh, 230px); align-self: center; }
+
+/* the LIVE panel's figures, sized to be read from the bike */
+.live .metric .k { font-size: var(--fs-sm); }
+.live .m-val b { font-size: 28px; }
+.live .m-val small, .live .m-val em { font-size: var(--fs-md); }
+.live .gauge-center small { font-size: 12px; font-weight: 700; text-transform: uppercase; white-space: nowrap; }
+.live .gauge-center .k { letter-spacing: 0; white-space: nowrap; }
+
+/* narrow windows with all three panels: a size down, so nothing runs out of its column */
+@media (min-width: 981px) and (max-width: 1220px) {
+  .live .m-val b { font-size: 22px; }
+  .live .m-val small, .live .m-val em { font-size: var(--fs-xs); }
+  .live .metric { grid-template-columns: 16px minmax(0, 1fr); gap: 6px; }
+  .live .metrics { column-gap: 10px; }
+  .live .metric .k { font-size: var(--fs-2xs); }
+  .seg-stats .stat .k { letter-spacing: 0; }
+}
+.live .metric .k { overflow-wrap: anywhere; }
+
+/* short windows: tighten the LIVE panel so the ride controls stay in view */
+@media (max-height: 900px) {
+  .ride-top .panel.live { gap: 6px; padding-top: 10px; padding-bottom: 10px; }
+  .live .live-body { gap: 4px; }
+  .live .metrics { row-gap: 3px; }
+  .live .m-val b { font-size: 23px; }
+  .live .mbar, .live .balbar { margin-top: 2px; }
+  .live .mbar { height: 4px; }
+  .live .balbar { height: 6px; }
+  .live .gauge { max-width: clamp(150px, 21vh, 190px); }
+  .ride .live .gauge-center b { font-size: 36px; margin: 0; }
+  .ride .live .gauge-center small { font-size: 9px; }
+  .ride .live .gauge-center .k { font-size: 9px; }
+}
 
 /* stats (current segment) */
 .stat {
@@ -235,7 +279,7 @@ body.riding {
   & i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }
 }
 /* current segment: ring left, target power / cadence / segment / remaining in a 2×2 grid */
-.seg-body { flex: 1; display: flex; align-items: center; gap: 32px; min-height: 0; }
+.seg-body { flex: 1 0 auto; display: flex; align-items: center; gap: 32px; min-height: 0; }
 .seg-left {
   display: flex; flex-direction: column; align-items: center; gap: 10px; flex: none; width: 210px;
   & .seg-ring { max-width: none; }
@@ -278,15 +322,63 @@ body.riding {
 .nc-v { font: 700 22px/1.1 var(--num); color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nc-rpm { color: var(--cad); }
 
+/* SEGMENT AVERAGE and the "then" list live in the room left over: their slots have no height of their own, so
+   they never push the ride controls down, and their content appears only when it fits. */
+.seg-avg-slot, .nx-more-slot { flex: 3 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.seg-avg-slot { container: segavg / size; justify-content: flex-end; }
+.nx-more-slot { container: nxmore / size; flex-grow: 1.6; }
+/* an empty slot must not cost the panel a gap */
+.ride-top .panel > :is(.seg-avg-slot, .nx-more-slot) { margin-top: -14px; }
+.nx-more { padding-top: 8px; }
+.seg-avg, .nx-more { display: none; }
+.sa-grid {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-top: 4px; text-align: center;
+  & > [hidden] { display: none; }
+  & .k { display: block; overflow-wrap: anywhere; letter-spacing: .03em; }
+  & b { display: block; font: 700 20px/1.2 var(--num); font-variant-numeric: tabular-nums; white-space: nowrap; margin-top: 2px; }
+}
+@container segavg (min-height: 68px) {
+  .seg-avg { display: block; border-top: 1px solid var(--line); padding-top: 4px; }
+}
+@container segavg (min-height: 87px) {
+  .sa-grid b { font-size: 25px; }
+}
+@container segavg (min-height: 106px) {
+  .seg-avg { padding-top: 12px; }
+  .sa-grid { margin-top: 10px; }
+  .sa-grid b { font-size: clamp(22px, 5.8cqw, 32px); margin-top: 4px; }
+}
+.nx-count { font-size: var(--fs-md); color: var(--text); letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.nc-zone { display: block; }
+.nm-row {
+  display: grid; grid-template-columns: 4px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 4px 10px;
+  border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--text-2);
+  & i { align-self: stretch; border-radius: 2px; background: var(--zc, var(--line-strong)); }
+  & span { min-width: 0; }
+  & b { display: block; font: 700 19px/1.2 var(--num); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  & small { display: block; color: var(--cad); font-weight: 700; font-size: var(--fs-xs); }
+}
+@container nxmore (min-height: 80px) {
+  .nx-more:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
+  .nm-row:nth-of-type(n + 2) { display: none; }
+}
+@container nxmore (min-height: 140px) {
+  .nm-row:nth-of-type(n + 2) { display: grid; }
+}
+
 @media (min-width: 1401px) {
-  .ride .m-val b { font-size: clamp(24px, 1.714vw, 38px); }
-  .ride .m-val small, .ride .m-val em { font-size: clamp(13px, .93vw, 19px); }
+  .ride .nm-row b { font-size: clamp(19px, 1.35vw, 30px); }
+  .ride .m-val b { font-size: clamp(26px, min(2.2vw, 3.2vh), 50px); }
+  .ride .m-val small, .ride .m-val em { font-size: clamp(13px, min(1.1vw, 1.6vh), 24px); }
+  .ride .live .metric .k { font-size: clamp(11px, min(.93vw, 1.3vh), 18px); }
+  .ride .live .gauge-center small { font-size: clamp(11px, min(.85vw, 1.2vh), 19px); }
+  .ride .live .gauge-center b { font-size: clamp(40px, min(3.57vw, 5.4vh), 80px); }
   .ride .stat b { font-size: clamp(26px, 1.857vw, 42px); }
   .ride .seg-stats .stat b { font-size: clamp(30px, 2.1vw, 50px); }
   .ride .nc-txt b { font-size: clamp(40px, 2.8vw, 64px); }
   .ride .nc-txt b.range { font-size: clamp(32px, 2.24vw, 51px); }
   .ride .nc-v { font-size: clamp(22px, 1.53vw, 36px); }
-  .ride .live .gauge { max-width: clamp(190px, 13vw, 320px); }
+  .ride .live .gauge { max-width: clamp(170px, min(16vw, 21vh), 370px); }
   .ride .seg-left { width: clamp(210px, 14.6vw, 340px); }
   .ride .int-read b { font-size: clamp(24px, 1.7vw, 36px); }
   .ride .coach-line { font-size: clamp(18px, 1.25vw, 28px); min-height: clamp(50px, 3.5vw, 76px); }
@@ -297,9 +389,26 @@ body.riding {
 @media (max-width: 980px) {
   .ride-top .panel.next { grid-column: 1 / -1; }
 }
+/* the wider LIVE panel leaves less room here: a smaller ring keeps the stats readable */
+@media (min-width: 1181px) and (max-width: 1400px) {
+  .seg-body { gap: 16px; }
+  .seg-left { width: 160px; }
+}
 @media (max-width: 1180px) {
   .seg-body { flex-direction: column; gap: 14px; }
   .seg-left { width: 180px; }
+}
+
+/* short windows: closer spacing in the other two panels, so the extras still find room */
+@media (max-height: 900px) {
+  .ride-top .panel:is(.seg, .next) { gap: 8px; padding-top: 10px; padding-bottom: 10px; }
+  .ride-top .panel > :is(.seg-avg-slot, .nx-more-slot) { margin-top: -8px; }
+  .ride .seg-avg { padding-top: 3px; }
+  .ride .sa-grid { margin-top: 2px; }
+  .ride .sa-grid b { font-size: 20px; margin-top: 0; }
+}
+@media (max-height: 900px) and (min-width: 1181px) {
+  .ride .seg-left { width: 160px; }
 }
 
 /* power ranges (e.g. 150–113) need a smaller size to fit their stat column */

@@ -12,7 +12,7 @@ import { html, raw, tHtml, tText, mount } from './html.js';
 import { dialogHead } from './components/dialog.js';
 import { avatarInk } from './components/avatar.js';
 import {
-  PLAT, $, $$, state, trainer, hrm, ride, modal, openModal, closeModal, confirmDialog, toast, profiles,
+  PLAT, $, $$, state, trainer, meter, hrm, ride, modal, openModal, closeModal, confirmDialog, toast, profiles,
 } from './core.js';
 import { loadLibrary, applyAppState } from './app.js';
 import { bindActions } from './actions.js';
@@ -155,7 +155,7 @@ async function afterProfileChange(a) {
   applyAppState(a);
   location.hash = '#/';
   // a rider with their own saved device takes it over; otherwise keep what's connected
-  for (const [kind, dev] of [['trainer', trainer], ['hr', hrm]]) {
+  for (const [kind, dev] of [['trainer', trainer], ['meter', meter], ['hr', hrm]]) {
     const want = state.settings.devices?.[kind]?.id;
     if (dev.mode === 'ble' && want && dev.id && dev.id !== want) await dev.disconnect();
   }

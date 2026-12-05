@@ -1,4 +1,4 @@
-// Devices: auto-connect of the rider's saved trainer, heart-rate strap and controllers (connectSaved,
+// Devices: auto-connect of the rider's saved trainer, power meter, heart-rate strap and controllers (connectSaved,
 // autoConnect), the handlers for device, sensor, button and battery events from Rust (setDev, onSensor,
 // onButton, setBattery), the top-bar devices button and its popover (state, battery, Change / Connect,
 // Retry auto-connect), and the trainer / heart-rate and controller dialogs with the button tester.
@@ -12,7 +12,7 @@ import { batteryBadge, lowestLevel } from './battery.js';
 import { t, pct } from './i18n/index.js';
 import { html, raw, tHtml, tText, mount } from './html.js';
 import {
-  PLAT, $, $$, state, live, trainer, hrm, ctrls, ride, restartAnim, modal, openModal, closeModal, toast,
+  PLAT, $, $$, state, live, noteReadings, trainer, meter, hrm, ctrls, ride, restartAnim, modal, openModal, closeModal, toast,
 } from './core.js';
 import { api } from './app.js';
 import { bindActions, popoverOpen } from './actions.js';
@@ -26,7 +26,7 @@ const connectingKinds = new Set();
 function offlineSaved() {
   const devs = state.settings.devices || {};
   const out = [];
-  for (const [kind, dev] of [['trainer', trainer], ['hr', hrm]]) {
+  for (const [kind, dev] of [['trainer', trainer], ['meter', meter], ['hr', hrm]]) {
     if (devs[kind]?.id && !dev.connected && dev.mode !== 'sim') out.push([kind, [devs[kind].id]]);
   }
   const missing = (devs.controllers || []).filter((c) => !ctrls.ids.includes(c.id)).map((c) => c.id);
@@ -39,7 +39,7 @@ function retryable() {
   return offlineSaved().filter(([kind]) => !connectingKinds.has(kind) && !sensorDevice(kind)?.reconnecting);
 }
 
-const sensorDevice = (kind) => (kind === 'trainer' ? trainer : kind === 'hr' ? hrm : null);
+const sensorDevice = (kind) => ({ trainer, meter, hr: hrm }[kind] || null);
 
 /** Connect saved devices silently (they may be switched off); a failure only resets the status. */
 function connectSaved(list) {
@@ -90,18 +90,20 @@ function onButton(button, device, erg) {
 
 function onSensor(d) {
   const now = Date.now();
-  for (const k of ['power', 'cadence', 'speed', 'hr']) if (d[k] !== undefined) { live[k] = d[k]; live.at[k] = now; }
+  for (const k of ['power', 'cadence', 'speed', 'hr', 'power2', 'balance2']) if (d[k] !== undefined) { live[k] = d[k]; live.at[k] = now; }
+  noteReadings(now, d);
 }
 
 // ------------------------------------------------------------------ devices menu (one top-bar button)
 const DEVICE_KINDS = [
   ['trainer', 'devTrainer', '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>'],
+  ['meter', 'devMeter', '<svg viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/><circle cx="12" cy="14" r="1.5"/></svg>'],
   ['hr', 'devHr', '<svg viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"/></svg>'],
   ['controller', 'devShifter', '<svg viewBox="0 0 24 24"><path d="M8 3v18M8 3 4 7M8 3l4 4M16 21V3M16 21l-4-4M16 21l4-4"/></svg>'],
 ];
-const devState = { trainer: {}, hr: {}, controller: {} };
+const devState = { trainer: {}, meter: {}, hr: {}, controller: {} };
 // battery levels per kind and device id (controllers can be several); only shown in the devices popover
-const battery = { trainer: {}, hr: {}, controller: {} };
+const battery = { trainer: {}, meter: {}, hr: {}, controller: {} };
 
 function setBattery(e) {
   if (!battery[e.kind]) return;
@@ -244,11 +246,11 @@ const foundDevices = (found, lastUsed, empty) => (found.length
   ? html`${found.map((f) => html`<button class="dev" data-id="${f.id}" data-name="${f.name}"><span>${f.name}${lastUsed(f) && html` <small class="muted">· ${tHtml('lastUsed')}</small>`}</span><small class="muted">${f.rssi != null && `${f.rssi} dBm`}</small></button>`)}`
   : html`<p class="muted">${empty}</p>`);
 
-/** Trainer or heart-rate dialog: the connected device (disconnect / forget), or scan, pick one, or use the simulator. */
+/** Trainer, power meter or heart-rate dialog: the connected device (disconnect / forget), or scan, pick one, or use the simulator. */
 function deviceDialog(kind) {
   if (kind === 'controller') return controllerDialog();
-  const dev = kind === 'trainer' ? trainer : hrm;
-  const label = tHtml(kind === 'trainer' ? 'devTrainer' : 'hrMonitor');
+  const dev = sensorDevice(kind);
+  const label = tHtml({ trainer: 'devTrainer', meter: 'devMeter', hr: 'hrMonitor' }[kind]);
   const saved = state.settings.devices?.[kind];
   // every button closes the dialog first, then acts
   const leave = (fn) => async () => { closeModal(); await fn(); };
@@ -269,9 +271,9 @@ function deviceDialog(kind) {
     return;
   }
   openModal(html`<h2>${label}</h2>
-    <p class="muted">${tHtml(kind === 'trainer' ? 'trainerIntro' : 'hrIntro')}</p>
+    <p class="muted">${tHtml({ trainer: 'trainerIntro', meter: 'meterIntro', hr: 'hrIntro' }[kind])}</p>
     <div class="dev-list" id="dev-list">${scanningLine(tHtml('searching'))}</div>
-    <div class="modal-actions"><button class="btn ghost" data-act="sim">${tHtml('useSimulator')}</button><button class="btn ghost" data-act="rescan">${tHtml('searchAgain')}</button><button class="btn ghost" data-act="close">${tHtml('close')}</button></div>`, 'small');
+    <div class="modal-actions">${kind !== 'meter' && html`<button class="btn ghost" data-act="sim">${tHtml('useSimulator')}</button>`}<button class="btn ghost" data-act="rescan">${tHtml('searchAgain')}</button><button class="btn ghost" data-act="close">${tHtml('close')}</button></div>`, 'small');
   const list = $('#dev-list', modal);
   const search = async () => {
     mount(list, scanningLine(tHtml('searching')));
