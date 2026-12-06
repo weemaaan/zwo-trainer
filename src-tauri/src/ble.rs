@@ -890,10 +890,10 @@ fn parse_power_at(v: &[u8], crank: &mut Option<CrankState>, now: std::time::Inst
     Some(out)
 }
 
-/// The power meter's reading as sent to the UI. Only its power and left/right balance are passed on,
-/// under their own keys, so they never overwrite the trainer's power or cadence.
+/// The power meter's reading as sent to the UI. Its power, left/right balance and cadence are passed on
+/// under their own keys, so they never overwrite the trainer's power or cadence (the UI picks the cadence).
 fn second_source(mut reading: Map<String, Value>) -> Map<String, Value> {
-    [("power", "power2"), ("balance", "balance2")]
+    [("power", "power2"), ("balance", "balance2"), ("cadence", "cadence2")]
         .into_iter()
         .filter_map(|(from, to)| reading.remove(from).map(|v| (to.to_string(), v)))
         .collect()
@@ -1008,6 +1008,11 @@ mod tests {
         // an out-of-range balance is dropped, the power kept
         let reading = parse_power(&[0x01, 0x00, 0xfb, 0x00, 0xff], &mut None).unwrap();
         assert_eq!(Value::Object(second_source(reading)), json!({ "power2": 251 }));
+        // crank data: its cadence is passed on under its own key too
+        let mut reading = Map::new();
+        reading.insert("power".into(), json!(251));
+        reading.insert("cadence".into(), json!(90));
+        assert_eq!(Value::Object(second_source(reading)), json!({ "power2": 251, "cadence2": 90 }));
         assert_eq!(Kind::parse("meter"), Ok(Kind::Meter));
         assert_eq!(Kind::Meter.as_str(), "meter");
         assert_eq!(Kind::Meter.services(), vec![CPS]);

@@ -195,6 +195,7 @@ There is no embedded video player and no always-on-top behaviour.
 - **ERG** follows every target second by second, including ramps. Targets stay inside the power range the trainer reports, so it never rejects one.
 - **Intensity:** − / + in the control bar, or ↑ / ↓ for ±1 % (Shift ±10 %), scales all targets.
 - **Free-ride and all-out segments** release ERG: you ride with your gears or virtual gears.
+- **Cadence source:** Settings → Riding lets you choose Automatic (power meter first, trainer fallback), Trainer, or Power meter. Fixed sources do not fall back; missing readings remain missing. The choice is saved per rider and applies to the display, workout logic, FIT recording and Home Assistant.
 - **Cadence check:** when a segment has a cadence target, the Live panel shows it next to your cadence (`86 / 90 rpm`). The bar turns **green** on target, **amber** 5–10 rpm off and **red** beyond 10 rpm. The next segment's target shows in its panel so you can prepare.
 - **Auto-pause:** after 3 seconds without power or cadence the workout pauses and resumes when you pedal. Switch it off under Settings → Riding.
 - **Coach line:** one short message at a time under the Current segment values: the workout's own text events first, then pacing warnings, cadence off target for 5 s, and cues in hard segments (Z4 and up). Switch the automatic hints off under Settings → Riding (*Coach hints*).
@@ -267,7 +268,7 @@ While the ride screen is open the app posts JSON every 2 seconds while riding, e
 | `power`, `power_meter` | trainer and Power2 watts, 3 s average |
 | `balance_left` | left share in percent (meters that report it) |
 | `heart_rate`, `heart_rate_percent` | bpm, and percent of max HR |
-| `cadence`, `target_power` | rpm, watts |
+| `cadence`, `target_power` | rpm (the Power2 meter's when it reports cadence, else the trainer's), watts |
 | `ftp_percent`, `zone` | trainer power as percent of FTP, and its zone 1–5 |
 
 A value without a current reading is `null`. If Home Assistant can't be reached the ride carries on and nothing is retried. The setting stays on this computer (it isn't synced).
@@ -290,7 +291,7 @@ A value without a current reading is `null`. If Home Assistant can't be reached 
 
 ## Ride history, FIT files, Garmin & Strava
 
-Every finished ride is saved as a **FIT file** with one lap per workout segment, including power, cadence, heart rate, speed/distance, NP, IF and TSS. With a power meter paired next to the trainer, the ride screen shows % of FTP and the meter's watts with its difference from the turbo, a meter line on the workout graph, plus left/right balance (all as 3 s averages). The current segment also shows its average turbo watts, meter watts, difference and left/right balance, and the next-segment panel a countdown, the zone name and the two segments after it (the averages and the later segments appear when the window has room). The meter's power (and left/right balance, if it sends one) is saved in each record of the ride's FIT file as a developer field named **Power2** (the main power stays the trainer's), and also as a second FIT file (`.power2.fit`, same timestamps) for comparison; **FIT** export writes both files. **Ride history** lists all rides with *Garmin* upload and *FIT* export.
+Every finished ride is saved as a **FIT file** with one lap per workout segment, including power, cadence, heart rate, speed/distance, NP, IF and TSS. With a power meter paired next to the trainer, the ride screen shows % of FTP and the meter's watts with its difference from the turbo, a meter line on the workout graph, plus left/right balance (all as 3 s averages). The current segment also shows its average turbo watts, meter watts, difference and left/right balance, and the next-segment panel a countdown, the zone name and the two segments after it (the averages and the later segments appear when the window has room). The meter's power (and left/right balance, if it sends one) is saved in each record of the ride's FIT file as a developer field named **Power2** (the main power stays the trainer's), and also as a second FIT file (`.power2.fit`, same timestamps) for comparison; **FIT** export writes both files. Cadence comes from the Power2 meter when it reports one (pedals with crank data, such as Favero Assioma), and from the trainer when it doesn't or the meter is off; the ride screen, FIT file and Home Assistant all use that one figure. When a ride ends, **Review ride** on the summary opens graphs of power (turbo, Power2 and the workout target), heart rate, cadence and the left pedal share (10 s averages, with the segment starts marked), the whole-ride figures, and a table with one row per segment: time, turbo and Power2 watts, the difference, left/right balance, heart rate and cadence. It is built from the ride just ridden, so it is only available on that summary, not from the history. **Ride history** lists all rides with *Garmin* upload and *FIT* export.
 
 ### Garmin Connect
 
@@ -433,3 +434,21 @@ Nothing is sent anywhere except what you enable: uploads to the platforms you co
 zwoTrainer is free and open source under the [MIT License](LICENSE) © 2026 SteffenR.
 
 The installers bundle open-source Rust crates under their own licences (MIT, Apache-2.0, BSD, ISC, MPL-2.0 and others). Their notices are attached to every release as `THIRD-PARTY-NOTICES.html` and linked in the app under *Settings → App → About*. The countdown and end-of-workout sounds in `ui/sounds/` are under [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) (public domain). Zwift, Garmin, Strava, Intervals.icu and COROS are trademarks of their owners; zwoTrainer isn't affiliated with them.
+
+### Saved ride reviews
+
+New rides with at least two samples save a versioned `.review.json` sidecar in the rider activities folder. Open **Review ride** from Ride history after restarting the app. The snapshot retains original FTP, zones, segments, targets and recorded samples. Folder sync copies review sidecars alongside FIT files. Older rides without a snapshot do not show the review action. Back up the activities folder to retain reviews; this is end-of-ride saving, not crash recovery.
+
+### Dual power analysis
+
+Ride review (including saved version 1 reviews) compares trainer and external meter averages including valid zeros, NP, IF, TSS, sample coverage and best sustained power from 5 seconds to 60 minutes. Missing readings break rolling windows; TSS is unavailable with incomplete power coverage. The difference chart shows meter minus trainer watts (long rides are binned). Estimated drift compares first and last quarters in matching 25 W trainer bands with at least 30 paired samples per quarter and band; it is not a calibration measurement. Coverage measures stored samples, not individual Bluetooth packets. Existing summary metrics and FIT exports are unchanged.
+
+### Power management (experimental PowerMatch)
+
+Settings → Riding → Power management selects Trainer (default), external power meter, or PowerMatch. The choice is fixed for the ride. Both raw streams remain in the review; the chosen stream supplies the main gauge, summary, FTP test and native FIT power. External modes never substitute trainer readings in the primary recording. Home Assistant `power` follows the primary selection and `power_meter` remains the raw external meter. Live chart overlays retain their physical-device identities. External-primary FIT exports retain the meter sidecar and add a `.trainer.fit` comparison file.
+
+PowerMatch learns a bounded trainer-minus-meter offset only during steady ERG segments, after five seconds of valid readings, at cadence >=60 rpm. Corrections are limited to 10% of target or 30 W, whichever is smaller, and change by at most 2 W per second while learning. Missing readings, low cadence, pauses, seeks, intensity changes and segment changes reset correction to native ERG; ramps and free ride are excluded. This is an experimental controller, not a guarantee against ERG stalls. Test at low intensity with physical hardware before normal use. Existing summary statistics retain their previous calculation conventions; the dual analysis uses its stricter calculations.
+
+### Experimental PowerMatch diagnostics and tuning
+
+Settings > Riding includes three presets and bounded custom tuning. Changes apply on the next ride. In PowerMatch mode, expand the diagnostics panel for current controller state, requested trainer target, sensor ages and the last 60 recorded samples. The ride review includes sampled controller state changes, correction history, tracking-only error statistics and CSV export. Older review files remain readable but lack this telemetry. The CSV uses workout seconds (which can repeat after seeking), not elapsed wall time. The command is the requested setpoint, not proof of physical resistance. Failed command calls reset the correction; native ERG fallback is immediate. Sensor timestamps are host receipt times, not synchronised device clocks. New labels are English only. Hardware and desktop webview validation are required before normal use.

@@ -282,8 +282,13 @@ fn in_activities(dir: &Path, path: &Path) -> Res<PathBuf> {
 /// (`.power2.fit`) holds the same ride with the meter's power. Returns { path, garminPath, summary }.
 #[tauri::command]
 async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
-    let (bytes, summary) = fit::encode(&ride, fit::Flavor::Generic)?;
-    let (garmin, _) = fit::encode(&ride, fit::Flavor::Garmin)?;
+    let mut primary = ride.clone();
+    if ride.primary_meter {
+        for s in &mut primary.samples { s.p = s.p2; s.lr = s.b2; }
+    }
+    let (bytes, summary) = fit::encode(&primary, fit::Flavor::Generic)?;
+    let (garmin, _) = fit::encode(&primary, fit::Flavor::Garmin)?;
+    let trainer_copy = if ride.primary_meter { Some(fit::encode(&ride, fit::Flavor::Generic)?.0) } else { None };
     let meter = ride.meter_ride().map(|m| fit::encode(&m, fit::Flavor::Generic)).transpose()?;
     let profile = app.store.active_id();
     let dir = app.store.activities_dir(&profile);
@@ -291,7 +296,7 @@ async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
     let start = state::iso_from_unix(ride.samples[0].wall / 1000);
     let base = format!("{}_{}", start[..16].replace([':', 'T'], "-"), safe_name(&ride.name));
     // two rides started in the same minute must not share (and overwrite) one file
-    let stem = free_stem(&dir, &base, &[".fit", ".garmin.fit", ".power2.fit"]);
+    let stem = free_stem(&dir, &base, &[".fit", ".garmin.fit", ".power2.fit", ".trainer.fit"]);
     let path = dir.join(format!("{stem}.fit"));
     let gpath = dir.join(format!("{stem}.garmin.fit"));
     write_bytes(&path, &bytes)?;
@@ -299,7 +304,41 @@ async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
     if let Some((bytes, _)) = meter {
         write_bytes(&dir.join(format!("{stem}.power2.fit")), &bytes)?;
     }
+    if let Some(bytes) = trainer_copy { write_bytes(&dir.join(format!("{stem}.trainer.fit")), &bytes)?; }
     Ok(json!({ "path": path.display().to_string(), "garminPath": gpath.display().to_string(), "summary": summary }))
+}
+
+// Review sidecars are separate from FIT so a review failure cannot prevent FIT export.
+const MAX_REVIEW_BYTES: u64 = 32 * 1024 * 1024;
+
+#[tauri::command]
+fn save_ride_review(app: State<'_, App>, review: Value, name: String) -> Res<String> {
+    let bytes = serde_json::to_vec(&review).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_REVIEW_BYTES || review["version"].as_u64() != Some(1) {
+        return Err("Unsupported or oversized ride review".into());
+    }
+    let dir = app.store.activities_dir(&app.store.active_id());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let wall = review["samples"][0]["wall"].as_i64().ok_or("Missing ride timestamp")?;
+    let start = state::iso_from_unix(wall / 1000);
+    let base = format!("{}_{}", start.replace([':', 'T'], "-"), safe_name(&name));
+    let stem = free_stem(&dir, &base, &[".review.json"]);
+    let path = dir.join(format!("{stem}.review.json"));
+    write_bytes(&path, &bytes)?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn load_ride_review(app: State<'_, App>, path: String) -> Res<Value> {
+    let dir = app.store.activities_dir(&app.store.active_id()).canonicalize().map_err(|e| e.to_string())?;
+    let file = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if file.parent() != Some(dir.as_path()) || !file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".review.json")) {
+        return Err("Review is outside the rider's activities folder".into());
+    }
+    let meta = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_REVIEW_BYTES { return Err("Invalid review file size".into()); }
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 /// Save a copy of a stored activity via the native save dialog.
@@ -319,13 +358,15 @@ async fn export_activity(handle: tauri::AppHandle, app: State<'_, App>, path: St
     let dst = p.into_path().map_err(|e| e.to_string())?;
     std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
     // the power meter's file goes along, never over another file
-    let meter = src.with_extension("power2.fit");
+    for ext in ["power2.fit", "trainer.fit"] {
+    let meter = src.with_extension(ext);
     if meter.is_file() {
         let bytes = std::fs::read(&meter).map_err(|e| format!("{}: {e}", meter.display()))?;
-        let name = dst.with_extension("power2.fit");
+        let name = dst.with_extension(ext);
         if let (Some(folder), Some(name)) = (name.parent(), name.file_name().and_then(|n| n.to_str())) {
             write_bytes(&garmin_copy_path(folder, name, &bytes), &bytes)?;
         }
+    }
     }
     Ok(Some(dst.display().to_string()))
 }
@@ -800,6 +841,8 @@ pub fn run() {
             load_workout,
             pick_zwo_dir,
             save_activity,
+            save_ride_review,
+            load_ride_review,
             reveal_in_library,
             trash_in_library,
             export_activity,

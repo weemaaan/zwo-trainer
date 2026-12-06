@@ -90,7 +90,7 @@ function onButton(button, device, erg) {
 
 function onSensor(d) {
   const now = Date.now();
-  for (const k of ['power', 'cadence', 'speed', 'hr', 'power2', 'balance2']) if (d[k] !== undefined) { live[k] = d[k]; live.at[k] = now; }
+  for (const k of ['power', 'cadence', 'speed', 'hr', 'power2', 'balance2', 'cadence2']) if (d[k] !== undefined) { live[k] = d[k]; live.at[k] = now; }
   noteReadings(now, d);
 }
 
@@ -119,6 +119,13 @@ function refreshDevicesMenu() {
 function setDev(kind, s) {
   const was = devState[kind] || {};
   devState[kind] = { connected: !!s.connected, reconnecting: !!s.reconnecting, sim: !!s.sim, name: s.name || '' };
+  // Do not reuse cadence from a disconnected or replaced device.
+  if (!s.connected && (kind === 'trainer' || kind === 'meter')) {
+    const key = kind === 'meter' ? 'cadence2' : 'cadence';
+    live[key] = null;
+    delete live.at[key];
+    for (const k of kind === 'meter' ? ['power2', 'balance2'] : ['power']) { live[k] = null; delete live.at[k]; delete live.recent[k]; }
+  }
   // a device that is gone has no battery; with several controllers keep only the ones still connected
   if (!s.connected) battery[kind] = {};
   else if (kind === 'controller' && s.ids) battery[kind] = Object.fromEntries(Object.entries(battery[kind]).filter(([id]) => s.ids.includes(id)));

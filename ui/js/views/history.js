@@ -43,7 +43,7 @@ function historyRow(h, i) {
       <div class="hstat">${fmtTime(h.doneDuration || 0)}</div>
       <div class="hstat">${h.avgPower ? `${h.avgPower} W` : '–'}</div>
       <div class="hstat">${h.avgHr ? `${h.avgHr} bpm` : '–'}</div>
-      <div class="hact">${garmin}${svcBadges(h)}${h.fitPath && html`<button class="btn ghost sm" data-act="h-fit" data-i="${i}" title="${tText('saveFitFile')}">FIT</button>${historyMenu(h, i)}`}</div>
+      <div class="hact">${h.reviewPath && html`<button class="btn ghost sm" data-act="h-review" data-i="${i}">${tHtml('reviewBtn')}</button>`}${garmin}${svcBadges(h)}${h.fitPath && html`<button class="btn ghost sm" data-act="h-fit" data-i="${i}" title="${tText('saveFitFile')}">FIT</button>${historyMenu(h, i)}`}</div>
     </div>`;
 }
 

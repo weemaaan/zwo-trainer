@@ -18,6 +18,7 @@ import { favs, isFav } from './views/parts.js';
 import { wf, openPreview } from './views/library.js';
 import { renderHistory } from './views/history.js';
 import { uploadToService, manualImport, exportFit, garminImport, uploadToGarmin } from './connections.js';
+import { openSavedReview } from './ride/summary.js';
 import { startRide } from './ride/ride.js';
 
 export { openExternal, bindActions, popoverOpen, openMenu, moreMenu, markEntry, toggleFav };
@@ -86,6 +87,7 @@ const VIEW_ACTIONS = {
   'trash-folder': (el) => trashItem(el.dataset.rel, true),
   'open-url': (el) => openExternal('open_url', { url: el.dataset.url }),
   // ride history rows (data-i = index in state.history)
+  'h-review': (el) => openSavedReview(historyOf(el)),
   'h-fit': (el) => exportFit(historyOf(el).fitPath),
   'h-svc-man': (el) => manualImport(el.dataset.id, historyOf(el).fitPath),
   'h-svc': async (el) => {

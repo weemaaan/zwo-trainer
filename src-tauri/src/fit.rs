@@ -66,6 +66,8 @@ pub struct Step {
 pub struct Ride {
     pub name: String,
     pub ftp: Option<u32>,
+    #[serde(default)]
+    pub primary_meter: bool,
     pub samples: Vec<Sample>,
     /// the planned workout (optional; older callers send none)
     #[serde(default)]
@@ -538,7 +540,7 @@ mod tests {
         let steps = (0..5)
             .map(|i| Step { duration: 120, lo: Some(if i % 2 == 0 { 250 } else { 150 }), hi: Some(if i % 2 == 0 { 250 } else { 150 }), kind: None })
             .collect();
-        Ride { name: "Test".into(), ftp: Some(250), samples, steps }
+        Ride { name: "Test".into(), ftp: Some(250), primary_meter: false, samples, steps }
     }
 
     #[test]

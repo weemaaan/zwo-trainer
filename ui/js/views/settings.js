@@ -1,3 +1,5 @@
+import { tuning, fields } from '../ride/pm-diagnostics.js';
+import { powerMode } from '../ride/power-mode.js';
 // Settings dialog: openSettings() with one markup function per tab (settingsRiderTab, settingsRidingTab,
 // settingsSyncTab, settingsAppTab), bindSettingsFields() for inputs, checkboxes and segmented controls
 // (FIELDS: number fields and where their valid value goes) and settingsActions() for the buttons.
@@ -7,6 +9,7 @@
 // (renderProfileChip; a new rider opens Settings), and through actions.js, devices.js and connections.js,
 // which import app.js. Safe because nothing from those modules is used while this module is evaluated, only
 // inside functions that run after boot.
+import { cadenceSource } from '../cadence.js';
 import { isWebhook } from '../hass.js';
 import { ZONES } from '../render.js';
 import { invoke } from '../ble.js';
@@ -90,6 +93,19 @@ function settingsRidingTab(s, sh) {
         ${checkField('autoPause', s.autoPause !== false, tHtml('optAutoPause'))}
         ${checkField('coachHints', s.coachHints !== false, tHtml('optCoach'))}
         ${checkField('keyboardShortcuts', s.keyboardShortcuts !== false, tHtml('optKeys'))}
+      </div>
+      <h3>${tHtml('powerMode')}</h3>
+      <div class="form">
+        ${segRow('power-mode', tHtml('powerMode'), [['trainer', tHtml('devTrainer')], ['meter', tHtml('devMeter')], ['match', 'PowerMatch']], powerMode(s.powerMode))}
+        <p class="muted small hint">${tHtml('powerModeHint')}</p>
+        ${segRow('pm-preset', 'PowerMatch tuning', [['conservative','Conservative'],['balanced','Balanced'],['responsive','Responsive'],['custom','Custom']], tuning(s.pmTuning).preset)}
+        <p class="muted small">Experimental; changes apply to the next ride.</p>
+        ${fields.map((k,i)=>html`<label>${['Learning delay (s)','Smoothing (s)','Rate (W/s)','Relative limit (%)','Absolute limit (W)','Minimum cadence (rpm)','Deadband (W)'][i]} <input type="number" data-pm="${k}" value="${tuning(s.pmTuning)[k]}" min="${[3,3,1,5,10,60,2][i]}" max="${[15,15,3,10,30,80,8][i]}" step="1"></label>`)}
+      </div>
+      <h3>${tHtml('cadenceSource')}</h3>
+      <div class="form">
+        ${segRow('cadence-source', tHtml('cadenceSource'), [['auto', tHtml('automatic')], ['trainer', tHtml('devTrainer')], ['meter', tHtml('devMeter')]], cadenceSource(s.cadenceSource))}
+        <p class="muted small hint">${tHtml('cadenceSourceHint')}</p>
       </div>
       <h3>${tHtml('virtualShifting')} <small class="muted">${tHtml('virtualShiftingHint')}</small></h3>
       <div class="form">
@@ -301,7 +317,12 @@ function bindSettingsFields(s, { save, savedOk, svcs, targets }) {
   if (updAuto) updAuto.onchange = () => invoke('update_prefs', { auto: updAuto.checked }).then((p) => { setUpdPrefs(p); savedOk(); }).catch((err) => toast(String(err)));
 
   // segmented controls (radio groups) save at once
+  const refreshPm = () => { for(const el of modal.querySelectorAll('[data-pm]')) el.value=tuning(s.pmTuning)[el.dataset.pm]; };
+  for(const el of modal.querySelectorAll('[data-pm]')) el.onchange=()=>{s.pmTuning=tuning({...tuning(s.pmTuning),preset:'custom',[el.dataset.pm]:el.valueAsNumber});refreshPm();const ctl=$('#pm-preset',modal);if(ctl)selectSeg(ctl,ctl.querySelector('[data-v="custom"]'));save();};
   const SEGS = {
+    'pm-preset': v=>{s.pmTuning=tuning({...tuning(s.pmTuning),preset:v});refreshPm();save();},
+    'power-mode': (v) => { s.powerMode = powerMode(v); save(); },
+    'cadence-source': (v) => { s.cadenceSource = cadenceSource(v); save(); },
     'theme-ctl': (v) => { s.theme = v; applyTheme(); save(); },
     'vs-mode': (v) => { s.shifting = { ...shifting(), mode: v }; $('#vs-mode-hint', modal).textContent = t(`vsHint.${v}`); save(); },
     'vs-diff': (v) => { s.shifting = { ...shifting(), difficulty: v }; save(); },

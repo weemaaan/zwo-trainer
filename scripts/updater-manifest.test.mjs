@@ -5,8 +5,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const SCRIPT = new URL('./updater-manifest.mjs', import.meta.url).pathname;
+const SCRIPT = fileURLToPath(new URL('./updater-manifest.mjs', import.meta.url));
 // the files of a full release (v1.7.0), each with its signature
 const FILES = [
   'zwoTrainer_1.8.0_aarch64.app.tar.gz', 'zwoTrainer_1.8.0_x64.app.tar.gz', 'zwoTrainer_1.8.0_x64-setup.exe',
@@ -25,7 +26,7 @@ function release(skipSig = []) {
 
 test('a full release lists every platform', () => {
   const dir = release();
-  const m = JSON.parse(execFileSync('node', [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  const m = JSON.parse(execFileSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   assert.equal(m.version, '1.8.0');
   assert.deepEqual(Object.keys(m.platforms).sort(), [
     'darwin-aarch64', 'darwin-aarch64-app', 'darwin-x86_64', 'darwin-x86_64-app', 'linux-x86_64', 'linux-x86_64-appimage',
@@ -37,7 +38,7 @@ test('a full release lists every platform', () => {
 
 test('a missing signature fails the run', () => {
   const dir = release(['zwoTrainer_1.8.0_amd64.deb']);
-  const r = spawnSync('node', [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /amd64\.deb has no \.sig/);
   rmSync(dir, { recursive: true });
@@ -47,7 +48,7 @@ test('a missing installer fails the run', () => {
   const dir = release();
   rmSync(join(dir, 'zwoTrainer-1.8.0-1.x86_64.rpm'));
   rmSync(join(dir, 'zwoTrainer-1.8.0-1.x86_64.rpm.sig'));
-  const r = spawnSync('node', [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /linux-x86_64-rpm: no signed update file/);
   rmSync(dir, { recursive: true });

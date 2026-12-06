@@ -4,6 +4,7 @@
 // Reassigned bindings (state, library, profiles, ride, justDone, pointerFocused) are live exports: read them
 // from any module, change them only through setState() / setLibrary() / setProfiles() / setRide() /
 // setJustDone() / setPointerFocused(). lastRidden is rebuilt by indexHistory().
+import { selectCadence } from './cadence.js';
 import { Trainer, HeartRate, PowerMeter, Controllers } from './ble.js';
 import { DEFAULT_SHIFTING } from './vshift.js';
 import { motionOK } from './render.js';
@@ -62,7 +63,7 @@ const SPEED = Math.max(1, Number(params.get('speed')) || 1); // dev: fast-forwar
 // ------------------------------------------------------------------ state
 let library = { plans: [], singles: [], root: '' };
 let state = null;         // the active profile: { id, name, settings, activePlan, plans, history }
-const live = { power: null, cadence: null, speed: null, hr: null, power2: null, balance2: null, recent: {}, at: {} };
+const live = { power: null, cadence: null, speed: null, hr: null, power2: null, balance2: null, cadence2: null, recent: {}, at: {} };
 const setLibrary = (l) => { library = l; };
 const setState = (p) => { state = p; };
 let profiles = [];        // [{ id, name }]
@@ -133,7 +134,9 @@ function lastRiddenText(file) {
 }
 
 // treat values older than 4 s as missing
-const fresh = (k) => (Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null);
+const current = (k) => (Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null);
+// Automatic prefers the meter; explicit sources never silently switch devices.
+const fresh = (k) => (k === 'cadence' ? selectCadence(state?.settings?.cadenceSource, current('cadence'), current('cadence2')) : current(k));
 
 // Power and balance are shown as 3 s averages, for steadier figures on screen. Only the display uses
 // them: recording, ERG and the ride logic work from the latest readings (`fresh`).

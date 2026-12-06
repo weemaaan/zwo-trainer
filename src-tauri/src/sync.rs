@@ -204,7 +204,14 @@ fn is_fit_file(path: &Path) -> bool {
     std::fs::File::open(path).ok().and_then(|mut f| f.read_exact(&mut header).ok()).is_some_and(|()| &header[8..12] == b".FIT")
 }
 
-/// Copy .fit files that exist on one side only.
+fn is_review_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.is_file() || meta.len() > 32 * 1024 * 1024 { return false; }
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|v| v["version"].as_u64() == Some(1) && v["samples"].is_array() && v["segments"].is_array())
+}
+
+/// Copy activity and review files that exist on one side only.
 fn sync_files(a: &Path, b: &Path) -> (u32, u32) {
     let list = |d: &Path| -> Vec<String> {
         std::fs::read_dir(d)
@@ -212,7 +219,7 @@ fn sync_files(a: &Path, b: &Path) -> (u32, u32) {
             .flatten()
             .flatten()
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .filter(|n| n.ends_with(".fit") && is_fit_file(&d.join(n)))
+            .filter(|n| (n.ends_with(".fit") && is_fit_file(&d.join(n))) || (n.ends_with(".review.json") && is_review_file(&d.join(n))))
             .collect()
     };
     let (la, lb) = (list(a), list(b));

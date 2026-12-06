@@ -80,7 +80,7 @@ class Device extends Emitter {
 
 /** The smart trainer: ERG targets (deduplicated here and in Rust), free ride and resume. */
 export class Trainer extends Device {
-  constructor() { super('trainer'); this.simTarget = 150; this.lastSent = undefined; }
+  constructor() { super('trainer'); this.simTarget = 150; this.lastSent = undefined; this.commandError = false; }
   get canErg() { return this.mode === 'sim' || (this.mode === 'ble' && this.erg); }
 
   /** ERG target in watts (deduplicated here and again in Rust). */
@@ -102,7 +102,7 @@ export class Trainer extends Device {
   /** Send a target once; if it didn't reach the trainer, forget it so the next ride tick sends it again. */
   send(cmd, args, target) {
     this.lastSent = target;
-    invoke(cmd, args).catch(() => { if (this.lastSent === target) this.lastSent = undefined; });
+    invoke(cmd, args).then(() => { if (this.lastSent === target) this.commandError = false; }).catch(() => { if (this.lastSent === target) { this.lastSent = undefined; this.commandError = true; } });
   }
 
   /** Back to ERG after a free-ride segment. */

@@ -87,16 +87,16 @@ function workoutRow(w, { status, isNext, locked, free, showFolder, note, favTool
   </div>`;
 }
 
-function targetText(s, mult = 1) {
+function targetText(s, mult = 1, rideFtp = ftp()) {
   if (s.p0 === null) return s.type === 'maxeffort' ? t('maxEffort') : t('freeRide');
   const a = Math.round(s.p0 * 100 * mult), b = Math.round(s.p1 * 100 * mult);
-  const wa = Math.round(s.p0 * ftp() * mult), wb = Math.round(s.p1 * ftp() * mult);
+  const wa = Math.round(s.p0 * rideFtp * mult), wb = Math.round(s.p1 * rideFtp * mult);
   return a === b ? `${pct(a)} · ${wa} W` : `${pct(`${a}–${b}`)} · ${wa}–${wb} W`;
 }
 
 /** One segment in words (name, type, duration, target, cadence, zone): chart tooltip and preview line. */
-function segmentText(s) {
+function segmentText(s, context = { ftp: ftp(), zones: bounds() }) {
   const kind = tHtml({ steady: 'segSteady', warmup: 'segWarmup', cooldown: 'segCooldown', ramp: 'segRamp', on: 'segOn', off: 'segOff', freeride: 'freeRide', maxeffort: 'maxEffort' }[s.type] || 'segment');
-  const z = s.p0 !== null ? zoneOf((s.p0 + s.p1) / 2, bounds()) : null;
-  return html`<b>${s.label}${s.reps > 0 && ` (${s.rep}/${s.reps})`}</b> ${kind} · ${fmtTime(s.duration)} · ${targetText(s)}${s.cadence > 0 && ` · ${s.cadence} rpm`}${z && html` · <span style="color:var(--z${z.id}-ink)">${z.short} ${z.name}</span>`}`;
+  const z = s.p0 !== null ? zoneOf((s.p0 + s.p1) / 2, context.zones) : null;
+  return html`<b>${s.label}${s.reps > 0 && ` (${s.rep}/${s.reps})`}</b> ${kind} · ${fmtTime(s.duration)} · ${targetText(s, 1, context.ftp)}${s.cadence > 0 && ` · ${s.cadence} rpm`}${z && html` · <span style="color:var(--z${z.id}-ink)">${z.short} ${z.name}</span>`}`;
 }

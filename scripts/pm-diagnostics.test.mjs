@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { tuning, report, csv } from '../ui/js/ride/pm-diagnostics.js';
+import { PowerMatch } from '../ui/js/ride/power-mode.js';
+import { makeReview, validReview } from '../ui/js/ride/review-store.js';
+const base={target:250,trainer:250,meter:263,cadence:90,enabled:true,segment:0};
+test('preset and custom bounds',()=>{assert.equal(tuning({preset:'conservative'}).rate,1);assert.equal(tuning({preset:'custom',rate:99,cadence:0}).rate,3);assert.equal(tuning({preset:'custom',cadence:0}).cadence,60);assert.equal(tuning({preset:'invalid'}).preset,'balanced');});
+test('cached pair cannot repeatedly learn',()=>{const m=new PowerMatch();for(let i=0;i<20;i++)m.update({...base,now:i*1000,trainerAt:1,meterAt:1});assert.equal(m.offset,0);assert.equal(m.status,4);});
+test('deadband avoids correction and command error resets',()=>{const m=new PowerMatch();for(let i=0;i<10;i++)m.update({...base,meter:252,now:i*1000});assert.equal(m.offset,0);assert.equal(m.status,8);assert.equal(m.update({...base,now:10000,commandError:true}),250);assert.equal(m.status,9);});
+test('report excludes nontracking and missing samples; CSV keeps gaps',()=>{const rows=[{t:0,tp:250,p2:253,pmCommand:240,pmCorrection:-10,pmState:6},{t:1,tp:250,p2:240,pmCommand:240,pmCorrection:-10,pmState:7},{t:2,tp:250,p2:null,pmState:1},{t:3,tp:250,p2:300,pmCommand:250,pmState:3}];const r=report(rows);assert.equal(r.valid,2);assert.equal(r.mae,6.5);assert.equal(r.within,50);assert.equal(r.events.length,4);assert.match(csv(rows),/tracking/);assert.equal(report([{t:0}]).count,0);});
+test('diagnostic snapshot persists and older snapshots remain valid',()=>{const ride={powerMode:'match',w:{segments:[{duration:10}]},samples:[{t:0,seg:0,pmState:6,pmCommand:240},{t:1,seg:0,pmState:7}]};const r=JSON.parse(JSON.stringify(makeReview(ride,{}, {ftp:250,zones:[50]})));assert.ok(validReview(r));assert.equal(r.samples[0].pmCommand,240);delete r.samples[0].pmCommand;assert.ok(validReview(r));});

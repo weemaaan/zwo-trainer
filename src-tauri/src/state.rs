@@ -31,6 +31,8 @@ fn default_settings() -> Value {
         "mode": "plans",
         "zwoDir": default_zwo_dir(),
         "devices": {},
+        "cadenceSource": "auto",
+        "powerMode": "trainer",
         "overlay": { "power": true, "power2": true, "cadence": false, "hr": true },
         "bests": {},
         "garmin": { "autoOpen": false }

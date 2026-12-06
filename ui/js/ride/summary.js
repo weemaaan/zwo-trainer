@@ -1,3 +1,5 @@
+import { report as pmReport, csv as pmCsv } from './pm-diagnostics.js';
+import { primarySamples } from './power-mode.js';
 // The end of a ride: finishRide() (called by Ride.finish) releases ERG, saves the FIT file, adds the ride to
 // history and the plan, evaluates FTP tests and opens the ride summary (test result, stats, uploads to
 // Garmin and other platforms, next plan workout). The functions take the Ride as their first argument.
@@ -9,7 +11,7 @@
 import { fmtTime, fmtDur, miniProfile, motionOK } from '../render.js';
 import { invoke } from '../ble.js';
 import { evaluateGeneric, vo2max } from '../tests.js';
-import { t } from '../i18n/index.js';
+import { t, pct } from '../i18n/index.js';
 import { endChime } from '../sound.js';
 import { html, raw, tHtml, mount } from '../html.js';
 import { badge } from '../components/indicators.js';
@@ -18,7 +20,9 @@ import {
 } from '../core.js';
 import { api } from '../app.js';
 import { bindActions, markEntry } from '../actions.js';
-import { weekDay } from '../views/parts.js';
+import { weekDay, segmentText } from '../views/parts.js';
+import { reviewData, chartSvg } from './review.js';
+import { dualAnalysis, durations } from './dual-analysis.js';
 import { applyFtp } from '../views/tests.js';
 import {
   syncMode, svcMode, SVC_LOGO, refreshServices, svcRoute, uploadToGarmin, uploadToService, garminImport,
@@ -26,7 +30,8 @@ import {
 } from '../connections.js';
 import { startRide } from './ride.js';
 
-export { finishRide };
+export { finishRide, openSavedReview };
+import { makeReview, validReview } from "./review-store.js";
 
 /** Plausibility note for a test result that differs a lot (> 15 %) from the current FTP. */
 function ftpCheck(next, cur, source) {
@@ -95,8 +100,8 @@ function summaryTest(r) {
 function summaryStats(st, ridden) {
   const cell = (k, v) => html`<div><span class="k">${k}</span><b>${v ?? '–'}</b></div>`;
   return html`<div class="stats">
-          ${cell(tHtml('stTime'), fmtTime(ridden))}${cell(tHtml('stAvgPower'), st.avgPower && `${st.avgPower} W`)}${cell('NP', st.np && `${st.np} W`)}
-          ${cell(tHtml('stAvgHr'), st.avgHr && `${st.avgHr} bpm`)}${cell(tHtml('stCadence'), st.avgCadence && `${st.avgCadence} rpm`)}${cell(tHtml('stEnergy'), st.kj && `${st.kj} kJ`)}
+          ${cell(tHtml('stTime'), fmtTime(ridden))}${cell(tHtml('stAvgPower'), st.avgPower && `${st.avgPower} W`)}${cell('NP', st.np && `${st.np} W`)}${cell('TSS', st.tss)}
+          ${cell(tHtml('stAvgHr'), st.avgHr && `${st.avgHr} bpm`)}${cell(tHtml('rvMaxHr'), st.maxHr && `${st.maxHr} bpm`)}${cell(tHtml('stCadence'), st.avgCadence && `${st.avgCadence} rpm`)}${cell(tHtml('stEnergy'), st.kj && `${st.kj} kJ`)}
         </div>`;
 }
 
@@ -140,11 +145,105 @@ function summaryNext(plan, next) {
   return html`<div class="next-card"><div class="eyebrow">${tHtml('upNextIn', { name: plan.name })} ${weekDay(next)}</div><h3>${next.title}</h3><div class="meta">${fmtDur(next.duration)} · TSS ~${next.tss}</div>${raw(miniProfile(next.profile, bounds(), { width: 420, height: 48 }))}</div>`;
 }
 
+// ------------------------------------------------------------------ review of the ride
+
+const sign = (n) => (n > 0 ? '+' : n < 0 ? '−' : '');
+const watts = (v) => (v == null ? '–' : `${Math.round(v)} W`);
+const whole = (v) => (v == null ? '–' : Math.round(v));
+/** The power meter against the turbo: "+4 W · +2 %"; '–' without both or when hardly pedalling. */
+const diffCell = (d) => (d ? `${sign(Math.round(d.watts))}${Math.abs(Math.round(d.watts))} W · ${pct(`${sign(Math.round(d.percent))}${Math.abs(Math.round(d.percent))}`)}` : '–');
+const balanceCell = (v) => (v == null ? '–' : `${Math.round(v)} / ${100 - Math.round(v)}`);
+
+/** The review of the ride: figures, graphs (power, heart rate, cadence, left share) and a row per segment. */
+function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMode: ride.powerMode, pmTuning: ride.match?.config }, back = "reviewBack") {
+  const d = reviewData(ride.samples, ride.w.segments);
+  const { has, overall: o } = d;
+  const pm = pmReport(ride.samples);
+  const dual = dualAnalysis(ride.samples, context.ftp);
+  const decimal = v => v == null ? '–' : v.toFixed(1);
+  const signed = v => v == null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
+  const compare = (label, a, b) => html`<tr><td>${label}</td><td>${a}</td><td>${b}</td></tr>`;
+  const comparison = [
+    compare(tHtml('rvDualAvg'), watts(dual.trainer.average), watts(dual.meter.average)),
+    compare('NP', watts(dual.trainer.np), watts(dual.meter.np)),
+    compare('IF', dual.trainer.intensity?.toFixed(2) ?? '–', dual.meter.intensity?.toFixed(2) ?? '–'),
+    compare('TSS', whole(dual.trainer.tss), whole(dual.meter.tss)),
+    compare(tHtml('rvCoverage'), `${decimal(dual.trainer.coverage)}%`, `${decimal(dual.meter.coverage)}%`),
+  ];
+  const tile = (k, v) => html`<div><span class="k">${k}</span><b>${v ?? '–'}</b></div>`;
+  const card = (title, note, legend, svg) => svg && html`<section class="rv-card"><header><h4>${title}</h4><span class="rv-legend">${legend}${note && html`<small>${note}</small>`}</span></header>${raw(svg)}</section>`;
+  const key = (cls, label) => html`<span class="rv-key ${cls}">${label}</span>`;
+  const power = chartSvg({
+    lines: [{ values: d.series.power, cls: 'rv-turbo' }, ...(has.meter ? [{ values: d.series.meter, cls: 'rv-meter' }] : [])],
+    area: d.series.target, marks: d.marks, min: 0, max: context.ftp,
+  });
+  const rows = d.rows.map((r) => html`<tr>
+    <td>${r.segment ? segmentText(r.segment, context) : r.idx + 1}</td><td>${fmtTime(r.seconds)}</td><td>${watts(r.turbo)}</td>
+    ${has.meter && html`<td>${watts(r.meter)}</td><td>${r.turbo >= 20 ? diffCell(r.diff) : '–'}</td><td>${r.meter >= 20 ? balanceCell(r.balance) : '–'}</td>`}
+    <td>${whole(r.hr)}</td><td>${whole(r.cadence)}</td></tr>`);
+  return html`
+    <div class="eyebrow">${tHtml('reviewTitle')}</div>
+    <div class="rv-tiles">
+      ${tile(tHtml('avgTurbo'), o.avgTurbo != null ? `${Math.round(o.avgTurbo)} W` : null)}
+      ${has.meter && tile(tHtml('liveMeter'), o.avgMeter && `${Math.round(o.avgMeter)} W`)}
+      ${has.meter && tile(tHtml('avgDiff'), diffCell(o.diff))}
+      ${has.balance && tile(tHtml('avgBalance'), balanceCell(o.balance))}
+      ${tile(tHtml('powerMode'), context.powerMode === 'match' ? 'PowerMatch' : tHtml(context.powerMode === 'meter' ? 'devMeter' : 'devTrainer'))}
+      ${tile('NP', st.np && `${st.np} W`)}${tile('TSS', st.tss)}
+      ${tile(tHtml('stAvgHr'), st.avgHr && `${st.avgHr} bpm`)}${tile(tHtml('rvMaxHr'), st.maxHr && `${st.maxHr} bpm`)}
+      ${tile(tHtml('stCadence'), st.avgCadence && `${st.avgCadence} rpm`)}${tile(tHtml('stEnergy'), st.kj && `${st.kj} kJ`)}
+    </div>
+    <div class="rv-charts">
+      ${card(tHtml('colPower'), tHtml('rvNote'), html`${key('rv-turbo', tHtml('avgTurbo'))}${has.meter && key('rv-meter', tHtml('liveMeter'))}${key('rv-target', tHtml('rvTarget'))}`, power)}
+      ${has.hr && card(tHtml('devHr'), tHtml('rvNote'), key('rv-hr', 'bpm'), chartSvg({ lines: [{ values: d.series.hr, cls: 'rv-hr' }], marks: d.marks, min: Infinity, max: -Infinity, width: 440 }))}
+      ${has.cadence && card(tHtml('cadence'), tHtml('rvNote'), key('rv-cad', 'rpm'), chartSvg({ lines: [{ values: d.series.cadence, cls: 'rv-cad' }], marks: d.marks, min: Infinity, max: -Infinity, width: 440 }))}
+      ${has.balance && card(tHtml('avgBalance'), tHtml('rvNote'), html`${key('rv-bal', tHtml('rvLeftShort'))}${key('rv-bal2', tHtml('rvRightShort'))}`, chartSvg({ lines: [{ values: d.series.balance, cls: 'rv-bal' }, { values: d.series.right, cls: 'rv-bal2' }], marks: d.marks, min: 45, max: 55, ref: 50, width: 440 }))}
+    </div>
+    ${dual.meter.coverage > 0 && html`
+      <h4 class="rv-sub">${tHtml('rvDualTitle')}</h4>
+      <p>${tHtml('rvDualNote')}</p>
+      <div class="rv-table"><table><thead><tr><th>${tHtml('rvMetric')}</th><th>${tHtml('avgTurbo')}</th><th>${tHtml('liveMeter')}</th></tr></thead><tbody>${comparison}</tbody></table></div>
+      <div class="rv-tiles">
+        ${tile(tHtml('rvPaired'), `${decimal(dual.pairedCoverage)}% (${dual.pair.count})`)}
+        ${tile(tHtml('avgDiff'), dual.pair.watts == null ? '–' : `${signed(dual.pair.watts)} W · ${dual.pair.percent == null ? "–" : `${signed(dual.pair.percent)}%`}`)}
+        ${tile(tHtml('rvDrift'), dual.drift == null ? '–' : `${signed(dual.drift)} pp`)}
+      </div>
+      <p>${tHtml('rvDriftNote')}</p>
+      ${card(tHtml('rvDiffGraph'), tHtml('rvRawNote'), key('rv-meter', 'W'), chartSvg({lines:[{values:dual.difference,cls:'rv-meter'}], marks:d.marks,min:-10,max:10,ref:0,win:1}))}
+      <h4 class="rv-sub">${tHtml('rvCurve')}</h4>
+      <div class="rv-table"><table><thead><tr><th>${tHtml('rvTime')}</th><th>${tHtml('avgTurbo')}</th><th>${tHtml('liveMeter')}</th></tr></thead><tbody>${durations.map((seconds,i)=>compare(fmtTime(seconds),watts(dual.trainer.curve[i]),watts(dual.meter.curve[i])))}</tbody></table></div>
+    `}
+    ${pm.count > 0 && html`<h4>PowerMatch diagnostics</h4><p>Preset: ${context.pmTuning?.preset ?? "–"}. Recorded diagnostic seconds: ${pm.count}; eligible error samples: ${pm.valid}</p><div class="rv-tiles">${tile('Mean absolute error',decimal(pm.mae))}${tile('Signed error',signed(pm.bias))}${tile('Within ±5 W',pm.within==null?'–':`${decimal(pm.within)}%`)}${tile('Mean correction (W)',signed(pm.correction))}</div>
+      ${card('Correction (W)',null,key('rv-meter','W'),chartSvg({lines:[{values:ride.samples.map(s=>s.pmCorrection??null),cls:'rv-meter'}],min:-30,max:30,ref:0,win:1}))}
+      <details><summary>Controller state changes (${pm.events.length})</summary>${pm.events.slice(0,500).map(e=>html`<div>${fmtTime(e.t)} · ${e.state}</div>`)}</details><button class="btn ghost" data-act="pm-csv">Export diagnostics CSV</button>`}
+    <h4 class="rv-sub">${tHtml('rvSegments')}</h4>
+    <div class="rv-table"><table>
+      <thead><tr><th>${tHtml('segment')}</th><th>${tHtml('rvTime')}</th><th>${tHtml('avgTurbo')}</th>${has.meter && html`<th>${tHtml('liveMeter')}</th><th>${tHtml('avgDiff')}</th><th>${tHtml('avgBalance')}</th>`}<th>${tHtml('devHr')}</th><th>${tHtml('cadence')}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    <div class="modal-actions"><button class="btn primary" data-act="review-back">${tHtml(back)}</button></div>`;
+}
+
+/** Reopen the same review from history, using the original FTP and zones. */
+function exportPm(samples) {
+  const url=URL.createObjectURL(new Blob([pmCsv(samples)],{type:'text/csv'}));
+  const a=document.createElement('a');a.href=url;a.download='powermatch-diagnostics.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function openSavedReview(entry) {
+  try {
+    const saved = await invoke('load_ride_review', { path: entry.reviewPath });
+    if (!validReview(saved)) throw new Error('Invalid or unsupported review');
+    openModal(html`<h2>${entry.title}</h2><div class="review">${reviewPanel({ samples: saved.samples, w: { segments: saved.segments } }, saved.stats, saved.context, 'done')}</div>`, 'wide');
+    bindActions(modal, { 'review-back': closeModal, 'pm-csv':()=>exportPm(saved.samples) });
+  } catch (e) { toast(t('reviewLoadFailed', { e })); }
+}
+
 // ------------------------------------------------------------------ end of the ride
 
 /** Summary numbers of the recorded samples: duration, average / normalized power, HR, cadence, kJ, distance. */
 function stats(ride) {
-  const ps = ride.samples.filter((s) => s.p != null);
+  const samples = primarySamples(ride.samples, ride.powerMode);
+  const ps = samples.filter((s) => s.p != null);
   const avg = (arr, k) => { const v = arr.map((x) => x[k]).filter((x) => x != null && x > 0); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
   let np = null;
   if (ps.length >= 30) {
@@ -155,7 +254,7 @@ function stats(ride) {
   const kj = Math.round(ps.reduce((a, s) => a + s.p, 0) / 1000);
   const IF = np ? np / ftp() : null;
   const tss = IF ? Math.round(((ride.ridden * np * IF) / (ftp() * 3600)) * 100) : null;
-  return { avgPower: avg(ride.samples, 'p'), np, avgHr: avg(ride.samples, 'hr'), maxHr: Math.max(0, ...ride.samples.map((s) => s.hr || 0)) || null, avgCadence: avg(ride.samples, 'c'), kj: kj || null, tss };
+  return { avgPower: avg(samples, 'p'), np, avgHr: avg(ride.samples, 'hr'), maxHr: Math.max(0, ...ride.samples.map((s) => s.hr || 0)) || null, avgCadence: avg(ride.samples, 'c'), kj: kj || null, tss };
 }
 
 /** End of the ride: save the FIT file, add to history and plan, evaluate FTP tests, show the summary, upload to Garmin and services. */
@@ -185,8 +284,10 @@ async function finishRide(ride, completed) {
   const title = ride.info?.title || ride.w.name;
   const result = { status: 'done', planDuration: ride.w.duration, doneDuration: Math.round(ride.ridden), completed, ...st };
 
+  const review = makeReview(ride, st, { ftp: ftp(), zones: bounds() });
   const fit = await saveFit(ride, title);
-  const entry = { file: ride.file, plan: ride.planId, title, startedAt: ride.startedAt?.toISOString(), at: new Date().toISOString(), ...result, fitPath: fit?.path || null, distanceKm: fit?.summary?.distanceKm ?? null };
+  const reviewPath = review ? await invoke('save_ride_review', { review, name: title }).catch((e) => { toast(t('reviewSaveFailed', { e })); return null; }) : null;
+  const entry = { file: ride.file, plan: ride.planId, title, startedAt: ride.startedAt?.toISOString(), at: new Date().toISOString(), ...result, reviewPath, fitPath: fit?.path || null, distanceKm: fit?.summary?.distanceKm ?? null };
   state.history.unshift(entry); // never capped: old rides stay the rider's (and sync keeps them all)
   if (ride.planId) await markEntry(ride.planId, ride.file, result); else await api.saveState();
   const testResult = ride.test ? await recordTest(ride, title) : null;
@@ -209,13 +310,14 @@ async function saveFit(ride, title) {
     hi: sg.p0 == null || sg.erg === false ? null : Math.round(sg.p1 * F * m),
     kind: sg.type === 'warmup' ? 'warmup' : sg.type === 'cooldown' ? 'cooldown' : sg.type === 'off' ? 'rest' : null,
   }));
-  return invoke('save_activity', { ride: { name: title, ftp: F, steps, samples: ride.samples.map(({ wall, p, p2, b2, c, hr, v, seg }) => ({ wall, p, p2, b2, c, hr, v, seg })) } })
+  return invoke('save_activity', { ride: { name: title, ftp: F, primaryMeter: ride.powerMode !== 'trainer', steps, samples: ride.samples.map(({ wall, p, p2, b2, c, hr, v, seg }) => ({ wall, p, p2, b2, c, hr, v, seg })) } })
     .catch((e) => { toast(t('couldNotSaveRide', { e })); return null; });
 }
 
 /** FTP test: evaluate the tagged samples, keep new power bests, and add the result to state.tests (not applied yet). */
 async function recordTest(ride, title) {
-  const testResult = ride.test.protocol ? ride.test.protocol.evaluate(ride.samples) : evaluateGeneric(ride.samples, ride.w);
+  if (ride.powerMode !== 'trainer' && ride.samples.some(s => s.measure && s.p2 == null)) return null;
+  const testResult = ride.test.protocol ? ride.test.protocol.evaluate(primarySamples(ride.samples, ride.powerMode)) : evaluateGeneric(primarySamples(ride.samples, ride.powerMode), ride.w);
   if (!testResult) return null;
   const v = vo2max(testResult.vo2, weight());
   if (v) testResult.vo2est = v;
@@ -246,6 +348,7 @@ async function showSummary(ride, { title, completed, st, fit, entry, testResult,
   const heading = tHtml(ride.test ? 'ftpTestResult' : completed ? 'workoutComplete' : 'workoutSaved');
   openModal(html`
     <div class="summary">
+      <div class="sum-main">
       <div class="eyebrow">${heading}</div>
       <h2>${title}</h2>
       ${ride.test && summaryTest(testResult)}
@@ -254,9 +357,12 @@ async function showSummary(ride, { title, completed, st, fit, entry, testResult,
       ${fit && summarySyncList({ garmin, autoGarmin, rideSvcs, hold })}
       ${plan && summaryNext(plan, next)}
       <div class="modal-actions">
+        ${ride.samples.length > 1 && html`<button class="btn ghost" data-act="review">${tHtml('reviewBtn')}</button>`}
         <button class="btn ${next ? 'ghost' : 'primary'}" data-act="home">${tHtml('done')}</button>
         ${next && html`<button class="btn primary" data-act="next">${tHtml('startNextNow')}</button>`}
       </div>
+      </div>
+      <div class="review" hidden></div>
     </div>`, endAnim ? 'small sticky rise' : 'small sticky');
   const ftpEl = ride.test && testResult?.ftp && motionOK() ? $('.ftp-result > div > b', modal) : null;
   if (ftpEl) countUp(ftpEl, ftp(), testResult.ftp, (v) => `${v} W`, endAnim ? 450 : 150);
@@ -293,6 +399,20 @@ async function showSummary(ride, { title, completed, st, fit, entry, testResult,
     'svc-up': (el) => doSvc(el.dataset.id),
     'svc-man': (el) => manualImport(el.dataset.id, fit.path),
     fit: () => exportFit(fit.path),
+    'pm-csv':()=>exportPm(ride.samples),
+    // review: the summary's own dialog widens to show it; the upload rows keep updating behind it
+    review: () => {
+      const pane = $('.review', modal);
+      if (!pane.firstChild) mount(pane, reviewPanel(ride, st));
+      modal.classList.replace('small', 'wide');
+      $('.sum-main', modal).hidden = true; pane.hidden = false;
+      $('.modal-body', modal).scrollTop = modal.scrollTop = 0;
+    },
+    'review-back': () => {
+      modal.classList.replace('wide', 'small');
+      $('.review', modal).hidden = true; $('.sum-main', modal).hidden = false;
+      $('.modal-body', modal).scrollTop = modal.scrollTop = 0;
+    },
     home: leave,
     next: () => { leave(); startRide(next.file, plan.id); },
   });

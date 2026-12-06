@@ -85,8 +85,41 @@
 
 /* ---------- ride summary ---------- */
 .summary .stats {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 20px 0;
-  & b { display: block; font-size: 22px; font-family: var(--num); font-variant-numeric: tabular-nums; }
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 10px; margin: 20px 0;
+  & b { display: block; font-size: 20px; white-space: nowrap; font-family: var(--num); font-variant-numeric: tabular-nums; }
+}
+/* review of the ride (opened from the summary, which then widens) */
+.review {
+  & .rv-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 14px; margin: 16px 0 20px; }
+  & .rv-tiles b { display: block; font-size: 20px; font-family: var(--num); font-variant-numeric: tabular-nums; }
+  & .rv-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+  & .rv-card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); padding: 10px 12px 6px; min-width: 0; }
+  & .rv-card:first-child { grid-column: 1 / -1; }
+  & .rv-card header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  & .rv-card h4, & .rv-sub { margin: 0; font-size: 14px; }
+  & .rv-sub { margin: 22px 0 8px; }
+  & .rv-legend { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; color: var(--text-2); font-size: 12px; }
+  & .rv-key::before { content: ''; display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--kc, currentColor); margin-right: 5px; vertical-align: middle; }
+  & .rv-key.rv-meter::before, & .rv-key.rv-target::before { border-top-style: dashed; }
+  & svg { display: block; width: 100%; height: auto; }
+  & .rv-turbo { --kc: var(--trace); stroke: var(--trace); }
+  & .rv-meter { --kc: var(--meter); stroke: var(--meter); stroke-dasharray: 5 2; }
+  & .rv-hr { --kc: var(--hrline); stroke: var(--hrline); }
+  & .rv-cad { --kc: var(--cad); stroke: var(--cad); }
+  & .rv-bal { --kc: var(--meter); stroke: var(--meter); }
+  & .rv-bal2 { --kc: var(--ok); stroke: var(--ok); }
+  & .rv-target { --kc: var(--muted); stroke: var(--muted); stroke-dasharray: 3 3; fill: none; stroke-width: 1.2; }
+  & .rv-line { fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+  & .rv-grid { stroke: var(--line); stroke-width: 1; }
+  & .rv-mark { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 2 3; }
+  & .rv-ref { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 4 3; }
+  & .rv-tick { fill: var(--text-2); font: 10px var(--num); }
+  & .rv-table { overflow-x: auto; }
+  & table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  & th { text-align: left; color: var(--text-2); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  & th, & td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  & td:not(:first-child) { white-space: nowrap; }
+  & td:first-child { min-width: 220px; }
 }
 /* short ride: ask before the automatic uploads (warn callout above the sync list) */
 .short-ride {

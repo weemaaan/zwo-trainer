@@ -15,12 +15,12 @@ import { gearTable, virtualSpeed, targetWatts } from '../vshift.js';
 import { protocolById, isTestWorkout, classifyTest, prepareTestWorkout } from '../tests.js';
 import { t, pct } from '../i18n/index.js';
 import { loadSounds, countdown } from '../sound.js';
-import { html, tHtml, tText, mount } from '../html.js';
+import { html, raw, tHtml, tText, mount } from '../html.js';
 import { IC } from '../components/icons.js';
 import { badge } from '../components/indicators.js';
 import { segCtl, selectSeg } from '../components/buttons.js';
 import {
-  OS, $, $$, setText, setAttr, setHtml, SPEED, state, fresh, trainer, avg3s, ctrls,
+  OS, $, $$, live as sensorLive, setText, setAttr, setHtml, SPEED, state, fresh, trainer, avg3s, ctrls,
   meter, shifting, bounds, ftp, maxHr, weight, planById, workoutInfo, setRide, pointerFocused, restartAnim,
   modal, confirmDialog, choiceDialog, announce, toast, rovingKey,
 } from '../core.js';
@@ -31,6 +31,9 @@ import { updFound, updLater, showUpdateCard } from '../updates.js';
 import { coach } from './coach.js';
 import { segmentAverages } from './segment.js';
 import { createFeed, ridePayload } from '../hass.js';
+import { powerMode, primaryKey, PowerMatch } from './power-mode.js';
+import { states } from './pm-diagnostics.js';
+import { chartSvg } from './review.js';
 import { finishRide } from './summary.js';
 
 export { startRide, startTest };
@@ -115,6 +118,9 @@ class Ride {
     this.started = false;
     this.intensity = 100;
     this.samples = [];
+    this.powerMode = powerMode(state.settings.powerMode);
+    this.match = new PowerMatch(state.settings.pmTuning);
+    this.commandW = null;
     this.lastSec = -1;
     this.segIdx = -1;
     this.showPct = false;
@@ -167,6 +173,7 @@ class Ride {
     rt.hidden = false;
     $('#btn-compact').hidden = false;
     mount(r, html`
+      ${this.powerMode === 'match' && html`<details class="panel review" id="pm-diag"><summary>PowerMatch diagnostics</summary><div id="pm-readout"></div><div id="pm-chart"></div></details>`}
       <div class="ride-top">
         <section class="panel live">
           <header class="ph"><span class="ph-dot" id="live-dot"></span><b>${tHtml('live')}</b>${IC.pulse}<span class="ph-status" id="live-status"></span></header>
@@ -177,7 +184,7 @@ class Ride {
             </button>
             <div class="metrics">
               <div class="metric">${IC.bolt}<div class="m-txt"><span class="k">${tHtml('liveFtp')}</span><span class="m-val"><b id="m-ftp">–</b><small>%</small></span><div class="mbar" id="b-pow"><i class="fill"></i><i class="mark"></i></div></div></div>
-              <div class="metric">${IC.bolt}<div class="m-txt"><span class="k">${tHtml('liveMeter')}</span><span class="m-val"><b id="m-pow2">–</b><small>W</small><em id="t-diff"></em></span><div class="mbar" id="b-pow2"><i class="fill"></i></div></div></div>
+              <div class="metric">${IC.bolt}<div class="m-txt"><span class="k">${tHtml(this.primaryKey === 'power' ? 'liveMeter' : 'devTrainer')}</span><span class="m-val"><b id="m-pow2">–</b><small>W</small><em id="t-diff"></em></span><div class="mbar" id="b-pow2"><i class="fill"></i></div></div></div>
               <div class="metric">${IC.cad}<div class="m-txt"><span class="k">${tHtml('cadence')}</span><span class="m-val"><b id="v-cad">–</b><em id="t-cad"></em><small>rpm</small></span><div class="mbar" id="b-cad"><i class="band"></i><i class="fill"></i><i class="mark"></i></div></div></div>
               <div class="metric">${IC.heart}<div class="m-txt"><span class="k">${tHtml('devHr')}</span><span class="m-val"><b id="v-hr">–</b><small>bpm</small><em id="t-hr"></em></span><div class="mbar" id="b-hr"><i class="fill"></i></div></div></div>
               <div class="metric wide">${IC.balance}<div class="m-txt"><span class="k">${tHtml('meterBalance')}</span><div class="bal-values"><span class="m-val"><small>${tHtml('balLeft')}</small><b id="v-bal-l">–</b><small>%</small></span><span class="m-val"><b id="v-bal-r">–</b><small>%</small><small>${tHtml('balRight')}</small></span></div><div class="balbar" id="b-bal"><i class="band"></i><i class="fill"></i><i class="mark"></i></div></div></div>
@@ -368,6 +375,8 @@ class Ride {
     this.drive(); this.render(true);
   }
 
+  get primaryKey() { return primaryKey(this.powerMode); }
+  get primaryPower() { return fresh(this.primaryKey); }
   get freeLike() {
     const s = this.w.segments[this.segIdx];
     return !!s && (s.p0 === null || s.erg === false);
@@ -441,6 +450,7 @@ class Ride {
   adjust(d) {
     const old = this.intensity;
     this.intensity = Math.max(50, Math.min(150, this.intensity + d));
+    if (this.intensity !== old) this.match.reset();
     this.drive(); this.render(true);
     if (this.intensity !== old && motionOK()) restartAnim($('#int-val'), this.intensity > old ? 'roll-up' : 'roll-down', ['roll-up', 'roll-down']);
   }
@@ -468,6 +478,7 @@ class Ride {
     this.t = Math.max(0, Math.min(this.w.duration - 0.01, to));
     this.lastSec = Math.floor(this.t) - 1; // record from where the jump lands, never the skipped seconds
     this.beeped.clear();
+    this.match.reset();
     this.drive(); this.render(true);
   }
 
@@ -500,6 +511,7 @@ class Ride {
     if (this.ending) return;
     if (!this.started) { this.started = true; this.startedAt = new Date(); $('#ready')?.remove(); }
     this.running = !this.running;
+    this.match.reset();
     this.autoPaused = !this.running && auto;
     this.idleFor = 0; this.pedalFor = 0;
     if (this.running) trainer.resume();
@@ -511,7 +523,7 @@ class Ride {
   /** Autopause: pause after a few seconds without power, resume as soon as the rider pedals again. */
   autoPause(realDt) {
     if (state.settings.autoPause === false || !this.started || !trainer.connected) return;
-    const p = fresh('power'), c = fresh('cadence');
+    const p = this.primaryPower, c = fresh('cadence');
     const pedalling = (p != null && p > 15) || (c != null && c > 15);
     if (this.running) {
       const cs = this.w.segments[this.segIdx];
@@ -564,7 +576,7 @@ class Ride {
 
     // auto-start when the rider starts pedalling
     if (!this.started && trainer.connected) {
-      this.autoStartCount = (fresh('power') > 20 || fresh('cadence') > 20) ? this.autoStartCount + 1 : 0;
+      this.autoStartCount = (this.primaryPower > 20 || fresh('cadence') > 20) ? this.autoStartCount + 1 : 0;
       if (this.autoStartCount >= 8) this.toggle();
     }
 
@@ -584,16 +596,16 @@ class Ride {
         for (let ts = from; ts <= sec; ts++) {
           const i = Math.max(0, segmentAt(this.w.segments, Math.min(ts, this.w.duration - 0.01)));
           const wall = nowWall - (sec - ts) * 1000;
-          this.samples.push({ t: ts, p: fresh('power'), p2: fresh('power2'), b2: fresh('power2') > 0 ? fresh('balance2') : null, c: fresh('cadence'), hr: fresh('hr'), v: this.vsSpeed ?? fresh('speed'), tp: this.targetW, seg: i, measure: this.w.segments[i]?.measure, wall });
+          this.samples.push({ t: ts, p: fresh('power'), p2: fresh('power2'), b2: fresh('power2') > 0 ? fresh('balance2') : null, c: fresh('cadence'), hr: fresh('hr'), v: this.vsSpeed ?? fresh('speed'), tp: this.targetW, seg: i, measure: this.w.segments[i]?.measure, wall, ...(this.powerMode === 'match' && ts === sec ? this.pmSnapshot() : {}) });
           const tag = this.w.segments[i]?.measure;
-          if (tag) { const acc = ((this.effAcc ||= {})[tag] ||= { sum: 0, n: 0 }); acc.sum += this.samples[this.samples.length - 1].p || 0; acc.n++; }
+          if (tag) { const acc = ((this.effAcc ||= {})[tag] ||= { sum: 0, n: 0 }); acc.sum += (this.primaryKey === 'power' ? this.samples[this.samples.length - 1].p : this.samples[this.samples.length - 1].p2) || 0; acc.n++; }
         }
       }
       if (this.t >= this.w.duration) return this.finish(true);
       // ramp tests end by themselves once the rider can no longer hold the target
       const cs = this.w.segments[this.segIdx];
       if (this.test && cs?.ramp && trainer.connected && this.t - this.w.segments.find((x) => x.ramp).start > 60) {
-        const p = fresh('power'), c = fresh('cadence'), tw = this.targetW;
+        const p = this.primaryPower, c = fresh('cadence'), tw = this.targetW;
         this.lowCount = ((c != null && c < 30) || (p != null && tw && p < tw * 0.5)) ? this.lowCount + dt : 0;
         if (this.lowCount >= 10) this.rampCooldown();
       }
@@ -607,7 +619,7 @@ class Ride {
   /** What Home Assistant gets: the readings on screen (power as 3 s averages). */
   homeData(rideState) {
     return ridePayload({
-      state: rideState, power: avg3s('power'), power2: avg3s('power2'), balance: avg3s('balance2'),
+      state: rideState, power: avg3s(this.primaryKey), power2: avg3s('power2'), balance: avg3s('balance2'),
       hr: fresh('hr'), cadence: fresh('cadence'), target: this.targetW, ftp: ftp(), maxHr: maxHr(), bounds: bounds(),
     });
   }
@@ -689,6 +701,7 @@ class Ride {
     const freeLike = f === null || s.erg === false;
     this.vsActive = freeLike && this.vs.on && trainer.connected && trainer.canErg && !this.ending;
     this.vsSpeed = null;
+    if (freeLike || !trainer.connected || !this.running) { this.match.reset(); this.commandW = null; }
     if (this.vsActive) {
       const cad = fresh('cadence');
       const ratio = this.gears[this.gear];
@@ -699,7 +712,13 @@ class Ride {
       if (now - this.vs.sentAt > 900) { trainer.setTargetPower(this.vs.watts); this.vs.sentAt = now; }
     } else if (trainer.connected && !this.ending) {
       this.vs.watts = null;
-      if (freeLike) trainer.setFreeRide(); else trainer.setTargetPower(Math.round(f * this.mult() * ftp()));
+      if (freeLike) trainer.setFreeRide(); else {
+        const target = Math.round(f * this.mult() * ftp());
+        this.commandW = this.match.update({target, trainer: fresh('power'), meter: fresh('power2'),
+          cadence: fresh('cadence'), now: performance.now(), segment: s.start, trainerAt: sensorLive.at.power, meterAt: sensorLive.at.power2, commandError: trainer.commandError === true,
+          enabled: this.powerMode === 'match' && this.running && trainer.canErg && !trainer.reconnecting && meter.connected && !meter.reconnecting && !s.ramp && s.p0 === s.p1});
+        trainer.setTargetPower(this.commandW);
+      }
     }
   }
 
@@ -722,11 +741,11 @@ class Ride {
     const allOut = s.erg === false;
     const freeLike = tw === null || allOut;
     const vsActive = this.vsActive, vsSpeed = this.vsSpeed; // set by drive()
-    const p = fresh('power'), c = fresh('cadence'), hr = fresh('hr'), v = fresh('speed'), p2 = fresh('power2');
+    const p = this.primaryPower, c = fresh('cadence'), hr = fresh('hr'), v = fresh('speed'), p2 = fresh('power2');
     const gt = vsActive ? this.vs.watts : allOut ? null : tw;
     // the power figures on screen: 3 s averages (`p` stays the latest reading for the ride logic)
     const watts = (k) => { const v = avg3s(k); return v === null ? null : Math.round(v); };
-    const pShow = watts('power'), p2Show = watts('power2');
+    const pShow = watts(this.primaryKey), p2Show = watts(this.primaryKey === 'power' ? 'power2' : 'power');
     // cadence vs target (Zwift: Cadence / CadenceLow+High): green on target, amber ±5–10, red beyond 10 rpm
     const cLo = s.cadenceLow ?? s.cadence, cHi = s.cadenceHigh ?? s.cadence;
     const dev = c != null && cLo != null ? (c < cLo ? cLo - c : c > cHi ? c - cHi : 0) : null;
@@ -774,10 +793,24 @@ class Ride {
   }
 
   /** ERG state label and the LIVE panel: % of FTP and power meter, cadence, heart rate, left/right balance, gauge. */
+  pmSnapshot() {
+    const age=k=>sensorLive.at[k] ? Math.max(0,Date.now()-sensorLive.at[k]) : null;
+    return {pmCommand:this.commandW,pmCorrection:this.commandW==null?null:this.targetW==null?null:this.commandW-this.targetW,pmState:this.match.status,pmTrainerAge:age('power'),pmMeterAge:age('power2')};
+  }
   renderLive({ s, F, allOut, freeLike, vsActive, pShow: p, p2Show: p2, c, hr, gt, cLo, cHi, cadState, live }) {
+    const diag=this.q('pm-diag');
+    if(diag?.open && (!this.pmPaint || performance.now()-this.pmPaint>=1000)) {
+      this.pmPaint=performance.now();
+      const a=this.pmSnapshot(), m=fresh('power2'), fmt=v=>v==null?'–':Math.round(v);
+      setText(this.q('pm-readout'), `${states[a.pmState]} | Target ${fmt(this.targetW)} W | Command ${fmt(a.pmCommand)} W | Trainer ${fmt(fresh('power'))} W | Meter ${fmt(m)} W | Error ${fmt(m==null||this.targetW==null?null:m-this.targetW)} W | Correction ${fmt(a.pmCorrection)} W | Sensor ages ${fmt(a.pmTrainerAge)} / ${fmt(a.pmMeterAge)} ms`);
+      const rows=this.samples.slice(-60);
+      const graph=chartSvg({lines:[{values:rows.map(s=>s.p),cls:'rv-turbo'},{values:rows.map(s=>s.p2),cls:'rv-meter'},{values:rows.map(s=>s.pmCommand),cls:'rv-cad'}],area:rows.map(s=>s.tp),win:1,min:0,max:100});
+      const correction=chartSvg({lines:[{values:rows.map(s=>s.pmCorrection),cls:'rv-meter'}],win:1,min:-30,max:30,ref:0});
+      mount(this.q('pm-chart'),html`<p>Last 60 recorded seconds · trainer / meter / command / target</p>${raw(graph||'')}<p>Correction (W)</p>${raw(correction||'')}`);
+    }
     const ergEl = this.q('erg-state');
     if (ergEl && trainer.connected && trainer.canErg) {
-      setText(ergEl, vsActive ? `${t('virtualGears')} · ${t(`diff.${this.vs.difficulty}`)}` : freeLike ? t('ergOffGears') : 'ERG');
+      setText(ergEl, vsActive ? `${t('virtualGears')} · ${t(`diff.${this.vs.difficulty}`)}` : freeLike ? t('ergOffGears') : this.powerMode === 'match' ? `PowerMatch · ${this.match.active ? `${this.commandW} W` : t('pmWaiting')}` : 'ERG');
       ergEl.className = vsActive ? 'erg vs' : freeLike ? 'erg off' : 'erg on';
     }
 
@@ -809,7 +842,7 @@ class Ride {
     setText(this.q('t-hr'), hr != null ? pct(Math.round((hr / maxHr()) * 100)) : '');
     setBar(this.q('b-hr'), hr != null ? hr / maxHr() : 0, { color: 'var(--hrline)' });
 
-    setText(this.q('g-unit'), t(this.showPct ? 'gTurboPct' : 'gTurboW'));
+    setText(this.q('g-unit'), this.primaryKey === 'power' ? t(this.showPct ? 'gTurboPct' : 'gTurboW') : `${t('devMeter')} · ${this.showPct ? '% FTP' : 'W'}`);
     setText(this.q('v-pow'), p == null ? '–' : this.showPct ? pct(Math.round((p / F) * 100)) : p);
     setText(this.q('t-pow'), gt == null ? t(s.type === 'maxeffort' ? 'gMax' : allOut ? 'gAllOut' : 'gFree') : t('gTargetValue', { value: this.showPct ? pct(Math.round((gt / F) * 100)) : `${gt} W` }));
     this.gauge.update({ target: gt, actual: p, ftp: F, bounds: bounds() });
@@ -937,7 +970,7 @@ class Ride {
     } else {
       // last segment: "Finish strong", or after a failed ramp test the result hint
       const note = this.cooling ? tHtml('pressStopResult') : tHtml('noMoreChanges');
-      body = html`<div class="nc-txt"><b>${tHtml(this.cooling ? 'testDone' : 'finishStrong')}</b><span class="nc-v muted">${note}</span></div>`;
+      body = html`<div class="nc-txt"><b class="msg">${tHtml(this.cooling ? 'testDone' : 'finishStrong')}</b><span class="nc-v wrap muted">${note}</span></div>`;
     }
     card.style.setProperty('--zc', zc);
     card.title = title;
