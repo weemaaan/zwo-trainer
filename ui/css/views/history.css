@@ -3,3 +3,44 @@
 
 /* uploaded to a service: "Garmin ✓", "Intervals.icu ✓" */
 .sync.gok { color: var(--text); font-weight: 700; font-size: var(--fs-sm); cursor: pointer; }
+
+
+/* Ride history actions can contain review, Garmin, multiple service badges, FIT and menu
+   controls. Give them a real column and allow wrapping instead of letting them overlap HR. */
+.history-list .hrow {
+  grid-template-columns: 110px minmax(180px, 1fr) 80px 80px 80px minmax(300px, 480px);
+}
+.history-list .hact {
+  min-width: 0;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.history-list .hact .sync { white-space: nowrap; }
+
+/* Keep the history usable in a narrower desktop window. */
+@media (max-width: 1180px) {
+  .history-list .hrow {
+    grid-template-columns: 90px minmax(140px, 1fr) 70px 70px 70px minmax(240px, 340px);
+    gap: 8px;
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 900px) {
+  .history-list .hrow {
+    grid-template-columns: 84px minmax(120px, 1fr) 64px 70px minmax(220px, 300px);
+  }
+  .history-list .hrow > :nth-child(5) { display: none; }
+}
+
+@media (max-width: 700px) {
+  .history-list .hrow {
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .history-list .hrow > :nth-child(3),
+  .history-list .hrow > :nth-child(4),
+  .history-list .hrow > :nth-child(5),
+  .history-list .hhead > :nth-child(6) { display: none; }
+  .history-list .hact { grid-column: 1 / -1; justify-content: flex-start; }
+}

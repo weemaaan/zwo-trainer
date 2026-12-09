@@ -54,6 +54,6 @@ function renderHistory() {
   mount(v, html`
     <a class="back" href="#/">← ${tHtml('back')}</a>
     <section class="section-head"><h1>${tHtml('rideHistory')} <small class="muted">${state.name}</small></h1></section>
-    ${state.history.length ? html`<div class="hlist">${head}${state.history.map(historyRow)}</div>` : html`<p class="muted">${tHtml('noRides')}</p>`}`);
+    ${state.history.length ? html`<div class="hlist history-list">${head}${state.history.map(historyRow)}</div>` : html`<p class="muted">${tHtml('noRides')}</p>`}`);
   bindActions(v);
 }
