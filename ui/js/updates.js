@@ -12,7 +12,7 @@ export { updPrefs, setUpdPrefs, updFound, updLater, initUpdates, checkUpdate, sh
 // ------------------------------------------------------------------ app updates (signed, from GitHub releases)
 // Rust does the work (updater.rs); this only decides when. Never checks, shows or installs during a ride.
 const RELEASES = 'https://github.com/steffenr/zwo-trainer/releases';
-let updPrefs = { auto: true, available: false }; // available: this build carries an updater key
+let updPrefs = { auto: false, available: false }; // available: this build carries an updater key
 const setUpdPrefs = (p) => { updPrefs = p; };
 let updFound = null;     // { version, current, notes } from the last check
 let updLater = null;     // version postponed with "Later" (until the next launch)
@@ -29,7 +29,7 @@ async function initUpdates() {
 
 /** Periodic update check, skipped while riding, when switched off, or while one is in progress. */
 function autoCheckUpdate() {
-  if (updPrefs.auto !== false && !ride && !updBusy) checkUpdate(true);
+  if (updPrefs.auto === true && !ride && !updBusy) checkUpdate(true);
 }
 
 /** One check. quiet: no toast for "up to date" or errors (automatic checks). */

@@ -1,0 +1,191 @@
+diff --git a/.github/workflows/build-app.yml b/.github/workflows/build-app.yml
+index 5519b73..a415184 100644
+--- a/.github/workflows/build-app.yml
++++ b/.github/workflows/build-app.yml
+@@ -34,8 +34,27 @@ env:
+   TAURI_CLI: '@tauri-apps/cli@2.12.4'
+ 
+ jobs:
++  security-checks:
++    runs-on: ubuntu-22.04
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
++        with:
++          persist-credentials: false
++      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
++        with:
++          node-version: 22.23.5
++      - run: node --test scripts/*.test.mjs
++      - run: rustup toolchain install 1.100.1 --profile minimal --no-self-update && rustup default 1.100.1
++      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
++        with:
++          tool: cargo-audit
++      - name: Audit locked Rust dependencies
++        working-directory: src-tauri
++        run: cargo audit
++
+   build:
+     name: build (${{ matrix.settings.name }})
++    needs: security-checks
+     timeout-minutes: 60
+     # signing secrets for tag builds only (see the header)
+     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
+@@ -61,23 +80,19 @@ jobs:
+             test: true
+     runs-on: ${{ matrix.settings.platform }}
+     steps:
+-      - uses: actions/checkout@v7
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
++        with:
++          persist-credentials: false
+ 
+       - name: Setup Node (for the Tauri CLI and the version script)
+-        uses: actions/setup-node@v7
++        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+         with:
+-          node-version: 22
++          node-version: 22.23.5
+ 
+       - name: Setup Rust
+         run: |
+-          rustup toolchain install stable --profile minimal --no-self-update ${{ matrix.settings.target && format('--target {0}', matrix.settings.target) || '' }}
+-          rustup default stable
+-
+-      - name: Rust cache
+-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+-        with:
+-          workspaces: './src-tauri -> target'
+-          key: ${{ matrix.settings.name }}
++          rustup toolchain install 1.100.1 --profile minimal --no-self-update ${{ matrix.settings.target && format('--target {0}', matrix.settings.target) || '' }}
++          rustup default 1.100.1
+ 
+       - name: Install Linux dependencies (Tauri v2 webkit2gtk-4.1, BlueZ/D-Bus for btleplug)
+         if: runner.os == 'Linux'
+@@ -93,7 +108,7 @@ jobs:
+       - name: Run tests
+         if: matrix.settings.test
+         working-directory: src-tauri
+-        run: cargo test
++        run: cargo test --locked
+ 
+       - name: Build installers
+         shell: bash
+@@ -108,7 +123,7 @@ jobs:
+           else
+             echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: building without in-app update files (see scripts/setup-updater-key.sh)"
+           fi
+-          npx --yes "$TAURI_CLI" build "${ARGS[@]}"
++          npx --yes "$TAURI_CLI" build "${ARGS[@]}" -- --locked
+ 
+       - name: Name the macOS update bundle
+         # Tauri names it zwoTrainer.app.tar.gz for both architectures; give it the version and
+@@ -124,12 +139,15 @@ jobs:
+           done
+           ls src-tauri/target/*/release/bundle/macos/
+ 
++      - name: Record build provenance and checksums
++        run: node scripts/build-checksums.mjs
++
+       - name: Upload installers
+-        uses: actions/upload-artifact@v7
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+         with:
+           name: zwotrainer-${{ matrix.settings.name }}
+           if-no-files-found: error
+-          retention-days: 1
++          retention-days: 90
+           path: |
+             src-tauri/target/**/release/bundle/dmg/*.dmg
+             src-tauri/target/**/release/bundle/nsis/*.exe
+@@ -139,6 +157,7 @@ jobs:
+             src-tauri/target/**/release/bundle/appimage/*.AppImage
+             src-tauri/target/**/release/bundle/macos/*.app.tar.gz
+             src-tauri/target/**/release/bundle/*/*.sig
++            build-checksums.json
+ 
+   publish:
+     name: publish release
+@@ -148,7 +167,7 @@ jobs:
+     permissions:
+       contents: write
+     steps:
+-      - uses: actions/checkout@v7
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+         with:
+           # full history + tags so the notes can diff against the previous tag
+           fetch-depth: 0
+diff --git a/scripts/build-checksums.mjs b/scripts/build-checksums.mjs
+new file mode 100644
+index 0000000..83a8798
+--- /dev/null
++++ b/scripts/build-checksums.mjs
+@@ -0,0 +1,21 @@
++import { createHash } from 'node:crypto';
++import { createReadStream } from 'node:fs';
++import { readdir, writeFile } from 'node:fs/promises';
++import { join } from 'node:path';
++import { execFileSync } from 'node:child_process';
++const files = [];
++async function walk(dir) {
++  for (const e of await readdir(dir, { withFileTypes: true })) {
++    const path = join(dir, e.name);
++    if (e.isDirectory()) await walk(path);
++    else if (e.isFile() && (/[/\\]release[/\\]bundle[/\\]/.test(path) && /\.(dmg|exe|msi|deb|rpm|AppImage|tar\.gz|sig)$/.test(path) || /[/\\]release[/\\]zwotrainer(?:\.exe)?$/i.test(path))) {
++      const hash = createHash('sha256');
++      for await (const chunk of createReadStream(path)) hash.update(chunk);
++      files.push({ path: path.replaceAll('\\', '/'), sha256: hash.digest('hex') });
++    }
++  }
++}
++await walk('src-tauri/target');
++if (!files.length) throw new Error('No build outputs found');
++files.sort((a,b) => a.path.localeCompare(b.path));
++await writeFile('build-checksums.json', JSON.stringify({ commit: execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(), files },null,2)+'\n');
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index c457185..817ff95 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -89,7 +89,7 @@ fn update_prefs(handle: tauri::AppHandle, app: State<'_, App>, auto: bool) -> Re
+ #[tauri::command]
+ fn update_status(handle: tauri::AppHandle, app: State<'_, App>) -> Value {
+     let doc = app.store.app_state();
+-    json!({ "auto": doc["updates"]["auto"].as_bool().unwrap_or(true), "available": updater::configured(&handle) })
++    json!({ "auto": doc["updates"]["auto"].as_bool().unwrap_or(false), "available": updater::configured(&handle) })
+ }
+ 
+ // ---------------------------------------------------------------- profile sync
+diff --git a/ui/js/updates.js b/ui/js/updates.js
+index 7e8a46a..51c4be4 100644
+--- a/ui/js/updates.js
++++ b/ui/js/updates.js
+@@ -12,7 +12,7 @@ export { updPrefs, setUpdPrefs, updFound, updLater, initUpdates, checkUpdate, sh
+ // ------------------------------------------------------------------ app updates (signed, from GitHub releases)
+ // Rust does the work (updater.rs); this only decides when. Never checks, shows or installs during a ride.
+ const RELEASES = 'https://github.com/steffenr/zwo-trainer/releases';
+-let updPrefs = { auto: true, available: false }; // available: this build carries an updater key
++let updPrefs = { auto: false, available: false }; // available: this build carries an updater key
+ const setUpdPrefs = (p) => { updPrefs = p; };
+ let updFound = null;     // { version, current, notes } from the last check
+ let updLater = null;     // version postponed with "Later" (until the next launch)
+@@ -29,7 +29,7 @@ async function initUpdates() {
+ 
+ /** Periodic update check, skipped while riding, when switched off, or while one is in progress. */
+ function autoCheckUpdate() {
+-  if (updPrefs.auto !== false && !ride && !updBusy) checkUpdate(true);
++  if (updPrefs.auto === true && !ride && !updBusy) checkUpdate(true);
+ }
+ 
+ /** One check. quiet: no toast for "up to date" or errors (automatic checks). */
+diff --git a/ui/js/views/settings.js b/ui/js/views/settings.js
+index c7f082c..98346fe 100644
+--- a/ui/js/views/settings.js
++++ b/ui/js/views/settings.js
+@@ -188,7 +188,7 @@ function settingsAppTab(s) {
+       <div class="folder-row"><code>${library.root}</code><button class="btn ghost sm" data-act="dir">${tHtml('changeDots')}</button><button class="btn ghost sm" data-act="rescan" title="${tText('rescanTitle')}">${tHtml('rescan')}</button></div>
+       <h3>${tHtml('devices')}</h3>
+       <div class="dev-sum"><p class="muted small">${tHtml('devicesSummary', { trainer: devs.trainer?.name || none, meter: devs.meter?.name || none, hr: devs.hr?.name || none, shifter: (devs.controllers || []).map((c) => c.name).join(' + ') || none })}</p><button class="btn ghost sm" data-act="devices">${tHtml('manageDevices')}</button></div>
+-      ${updPrefs.available && html`<h3>${tHtml('updates')}</h3><div class="form upd-form"><div class="frow">${checkField('updAuto', updPrefs.auto !== false, tHtml('updAuto'))}<button class="btn ghost sm" data-act="upd-check">${tHtml('checkNow')}</button></div></div>`}
++      ${updPrefs.available && html`<h3>${tHtml('updates')}</h3><div class="form upd-form"><div class="frow">${checkField('updAuto', updPrefs.auto === true, tHtml('updAuto'))}<button class="btn ghost sm" data-act="upd-check">${tHtml('checkNow')}</button></div></div>`}
+       <h3>${tHtml('hass')} <small class="muted">${tHtml('hassHint')}</small></h3>
+       <div class="form">${checkField('hassOn', s.hass?.on, tHtml('hassOn'))}</div>
+       <div class="hass-row"><input type="text" name="hassUrl" value="${s.hass?.url || ''}" placeholder="http://homeassistant.local:8123/api/webhook/…" aria-label="${tText('hassUrl')}" aria-describedby="err-hassUrl" autocomplete="off" spellcheck="false"><button class="btn ghost sm" data-act="hass-test">${tHtml('hassTest')}</button></div>

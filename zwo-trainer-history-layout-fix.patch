@@ -1,0 +1,61 @@
+diff --git a/ui/css/views/history.css b/ui/css/views/history.css
+index 64db120..b887476 100644
+--- a/ui/css/views/history.css
++++ b/ui/css/views/history.css
+@@ -3,3 +3,44 @@
+ 
+ /* uploaded to a service: "Garmin ✓", "Intervals.icu ✓" */
+ .sync.gok { color: var(--text); font-weight: 700; font-size: var(--fs-sm); cursor: pointer; }
++
++
++/* Ride history actions can contain review, Garmin, multiple service badges, FIT and menu
++   controls. Give them a real column and allow wrapping instead of letting them overlap HR. */
++.history-list .hrow {
++  grid-template-columns: 110px minmax(180px, 1fr) 80px 80px 80px minmax(300px, 480px);
++}
++.history-list .hact {
++  min-width: 0;
++  flex-wrap: wrap;
++  row-gap: 6px;
++}
++.history-list .hact .sync { white-space: nowrap; }
++
++/* Keep the history usable in a narrower desktop window. */
++@media (max-width: 1180px) {
++  .history-list .hrow {
++    grid-template-columns: 90px minmax(140px, 1fr) 70px 70px 70px minmax(240px, 340px);
++    gap: 8px;
++    padding-inline: 10px;
++  }
++}
++
++@media (max-width: 900px) {
++  .history-list .hrow {
++    grid-template-columns: 84px minmax(120px, 1fr) 64px 70px minmax(220px, 300px);
++  }
++  .history-list .hrow > :nth-child(5) { display: none; }
++}
++
++@media (max-width: 700px) {
++  .history-list .hrow {
++    grid-template-columns: 76px minmax(0, 1fr);
++    gap: 8px;
++  }
++  .history-list .hrow > :nth-child(3),
++  .history-list .hrow > :nth-child(4),
++  .history-list .hrow > :nth-child(5),
++  .history-list .hhead > :nth-child(6) { display: none; }
++  .history-list .hact { grid-column: 1 / -1; justify-content: flex-start; }
++}
+diff --git a/ui/js/views/history.js b/ui/js/views/history.js
+index aedebd5..b24baf4 100644
+--- a/ui/js/views/history.js
++++ b/ui/js/views/history.js
+@@ -54,6 +54,6 @@ function renderHistory() {
+   mount(v, html`
+     <a class="back" href="#/">← ${tHtml('back')}</a>
+     <section class="section-head"><h1>${tHtml('rideHistory')} <small class="muted">${state.name}</small></h1></section>
+-    ${state.history.length ? html`<div class="hlist">${head}${state.history.map(historyRow)}</div>` : html`<p class="muted">${tHtml('noRides')}</p>`}`);
++    ${state.history.length ? html`<div class="hlist history-list">${head}${state.history.map(historyRow)}</div>` : html`<p class="muted">${tHtml('noRides')}</p>`}`);
+   bindActions(v);
+ }

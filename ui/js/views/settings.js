@@ -188,7 +188,7 @@ function settingsAppTab(s) {
       <div class="folder-row"><code>${library.root}</code><button class="btn ghost sm" data-act="dir">${tHtml('changeDots')}</button><button class="btn ghost sm" data-act="rescan" title="${tText('rescanTitle')}">${tHtml('rescan')}</button></div>
       <h3>${tHtml('devices')}</h3>
       <div class="dev-sum"><p class="muted small">${tHtml('devicesSummary', { trainer: devs.trainer?.name || none, meter: devs.meter?.name || none, hr: devs.hr?.name || none, shifter: (devs.controllers || []).map((c) => c.name).join(' + ') || none })}</p><button class="btn ghost sm" data-act="devices">${tHtml('manageDevices')}</button></div>
-      ${updPrefs.available && html`<h3>${tHtml('updates')}</h3><div class="form upd-form"><div class="frow">${checkField('updAuto', updPrefs.auto !== false, tHtml('updAuto'))}<button class="btn ghost sm" data-act="upd-check">${tHtml('checkNow')}</button></div></div>`}
+      ${updPrefs.available && html`<h3>${tHtml('updates')}</h3><div class="form upd-form"><div class="frow">${checkField('updAuto', updPrefs.auto === true, tHtml('updAuto'))}<button class="btn ghost sm" data-act="upd-check">${tHtml('checkNow')}</button></div></div>`}
       <h3>${tHtml('hass')} <small class="muted">${tHtml('hassHint')}</small></h3>
       <div class="form">${checkField('hassOn', s.hass?.on, tHtml('hassOn'))}</div>
       <div class="hass-row"><input type="text" name="hassUrl" value="${s.hass?.url || ''}" placeholder="http://homeassistant.local:8123/api/webhook/…" aria-label="${tText('hassUrl')}" aria-describedby="err-hassUrl" autocomplete="off" spellcheck="false"><button class="btn ghost sm" data-act="hass-test">${tHtml('hassTest')}</button></div>
