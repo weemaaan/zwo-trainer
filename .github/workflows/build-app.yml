@@ -22,6 +22,20 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform (tagged releases always build all)
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - windows-x64
+          - linux-x64
+          - macos-arm64
+          - macos-intel
+          - windows-linux
+          - macos-both
 
 # Read-only by default; only the publish job gets contents: write.
 permissions:
@@ -36,7 +50,33 @@ env:
 jobs:
   security-checks:
     runs-on: ubuntu-22.04
+    outputs:
+      settings: ${{ steps.matrix.outputs.settings }}
     steps:
+      - name: Select build platforms
+        id: matrix
+        shell: bash
+        env:
+          SELECTION: ${{ inputs.platform || 'all' }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          settings = [
+              dict(platform="macos-latest", target="aarch64-apple-darwin", name="macos-arm64", test=True),
+              dict(platform="macos-latest", target="x86_64-apple-darwin", name="macos-intel", test=False),
+              dict(platform="ubuntu-22.04", target="", name="linux-x64", test=True),
+              dict(platform="windows-latest", target="", name="windows-x64", test=True),
+          ]
+          groups = {"all": [s["name"] for s in settings],
+                    "windows-linux": ["windows-x64", "linux-x64"],
+                    "macos-both": ["macos-arm64", "macos-intel"]}
+          groups.update({s["name"]: [s["name"]] for s in settings})
+          selection = "all" if os.environ["GITHUB_REF"].startswith("refs/tags/v") else os.environ["SELECTION"]
+          chosen = [s for s in settings if s["name"] in groups[selection]]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("settings=" + json.dumps(chosen, separators=(",", ":")) + "\n")
+          PYTHON
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -61,23 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        settings:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            name: macos-arm64
-            test: true
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            name: macos-intel
-            test: false # cross-compiled on an Apple-silicon runner; tests run in the arm64 job
-          - platform: ubuntu-22.04
-            target: ''
-            name: linux-x64
-            test: true
-          - platform: windows-latest
-            target: ''
-            name: windows-x64
-            test: true
+        settings: ${{ fromJSON(needs.security-checks.outputs.settings) }}
     runs-on: ${{ matrix.settings.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
