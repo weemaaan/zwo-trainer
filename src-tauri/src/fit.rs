@@ -21,7 +21,7 @@ pub struct Sample {
     /// left share of the power meter's power in percent
     #[serde(default)]
     pub b2: Option<f64>,
-    /// balance for FIT's own left/right field; only set in the power meter's file (`meter_ride`)
+    /// Native balance, only when native power comes from the external meter.
     #[serde(skip)]
     pub lr: Option<f64>,
     pub c: Option<f64>,
@@ -39,9 +39,10 @@ impl Ride {
     pub fn meter_ride(&self) -> Option<Ride> {
         self.samples.iter().any(|s| s.p2.is_some()).then(|| {
             let mut ride = self.clone();
+            ride.primary_meter = true;
             for s in &mut ride.samples {
-                s.p = s.p2;
-                s.lr = s.b2;
+                s.lr = s.b2.filter(|b| (0.0..=100.0).contains(b)).filter(|_| s.p2.is_some_and(|p| p.is_finite() && p > 0.0));
+                std::mem::swap(&mut s.p, &mut s.p2);
             }
             ride
         })
@@ -78,6 +79,7 @@ pub struct Ride {
 const MAX_STEPS: usize = 100;
 /// Name of the developer field that carries the power meter's readings in each record.
 const METER_FIELD: &str = "Power2";
+const TRAINER_FIELD: &str = "Trainer Power";
 /// Developer field with the left share of that power, in percent.
 const BALANCE_FIELD: &str = "Power2 Balance L";
 /// Identifies zwoTrainer as the source of its developer fields (any fixed 16 bytes).
@@ -230,11 +232,17 @@ struct Agg {
     c_max: f64,
     v_max: f64,
     dist: f64,
+    balance_sum: f64,
+    balance_weight: f64,
 }
 
 impl Agg {
     fn add(&mut self, s: &Sample, dist_inc: f64) {
         self.n += 1;
+        if let (Some(p), Some(b)) = (s.p.filter(|p| p.is_finite() && *p > 0.0), s.lr.filter(|b| (0.0..=100.0).contains(b))) {
+            self.balance_sum += p * b;
+            self.balance_weight += p;
+        }
         self.dist += dist_inc;
         if let Some(p) = s.p.filter(|p| *p >= 0.0) {
             self.p_sum += p;
@@ -254,6 +262,9 @@ impl Agg {
         if let Some(v) = s.v {
             self.v_max = self.v_max.max(v / 3.6);
         }
+    }
+    fn balance(&self) -> Option<u16> {
+        (self.balance_weight > 0.0).then(|| 0x8000 | ((100.0 - self.balance_sum / self.balance_weight) * 100.0).round().clamp(0.0, 10000.0) as u16)
     }
     fn avg(sum: f64, n: u32) -> Option<f64> {
         (n > 0).then(|| sum / n as f64)
@@ -369,15 +380,17 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
     }
     // a second power source goes into every record as a developer field, described once up front
     let has_meter = s.iter().any(|x| x.p2.is_some());
-    if has_meter {
+    if has_meter || s.iter().any(|x| x.b2.is_some()) {
         // developer_data_id
         w.msg(8, 207, &[(1, V::Bytes(APP_ID.to_vec())), (3, V::U8(Some(0)))]);
+    }
+    if has_meter {
         // field_description
         w.msg(9, 206, &[
             (0, V::U8(Some(0))),                // developer_data_index
             (1, V::U8(Some(0))),                // field_definition_number
             (2, V::U8(Some(0x84))),             // fit_base_type_id = uint16
-            (3, V::text(METER_FIELD, MAX_NAME)), // field_name
+            (3, V::text(if ride.primary_meter { TRAINER_FIELD } else { METER_FIELD }, MAX_NAME)), // field_name
             (8, V::text("watts", MAX_NAME)),    // units
             (14, V::U16(Some(20))),             // native_mesg_num = record
         ]);
@@ -464,6 +477,7 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
             (19, V::U16(u16o(Agg::avg(a.p_sum, a.p_n)))),
             (20, V::U16(u16o(nz(a.p_max)))),
             (25, V::Enum(Some(2))), // sport = cycling
+            (34, V::U16(a.balance())),
             (39, V::Enum(Some(6))), // sub_sport = indoor_cycling
         ]);
     }
@@ -497,6 +511,7 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
         (34, V::U16(u16o(np))),
         (35, V::U16(tss.map(|t| (t * 10.0).round().clamp(0.0, 65534.0) as u16))),
         (36, V::U16(intensity.map(|i| (i * 1000.0).round().clamp(0.0, 65534.0) as u16))),
+        (37, V::U16(total.balance())),
         (45, V::U16(ride.ftp.map(|f| f as u16))),
     ]);
     w.msg(5, 34, &[
@@ -666,6 +681,27 @@ mod tests {
             std::fs::write(format!("{p}.bal.fit"), &main).unwrap();
             std::fs::write(format!("{p}.bal.power2.fit"), &second).unwrap();
         }
+    }
+
+    #[test]
+    fn independent_power_and_weighted_balance() {
+        let mut r = sample_ride();
+        r.samples.truncate(3);
+        r.samples[0].p2 = Some(100.0); r.samples[0].b2 = Some(0.0);
+        r.samples[1].p2 = Some(300.0); r.samples[1].b2 = Some(100.0);
+        r.samples[2].p2 = Some(0.0); r.samples[2].b2 = Some(50.0);
+        let m = r.meter_ride().unwrap();
+        assert_eq!(m.samples[0].p, Some(100.0));
+        assert_eq!(m.samples[0].p2, r.samples[0].p);
+        assert_eq!(m.samples[0].lr, Some(0.0));
+        assert_eq!(m.samples[1].lr, Some(100.0));
+        assert_eq!(m.samples[2].lr, None);
+        let mut agg = Agg::default();
+        for sample in &m.samples { agg.add(sample, 0.0); }
+        assert_eq!(agg.balance(), Some(0x8000 | 2500));
+        let (bytes, _) = encode(&m, Flavor::Generic).unwrap();
+        assert_eq!(crc16(&bytes), 0);
+        assert!(bytes.windows(TRAINER_FIELD.len()).any(|w| w == TRAINER_FIELD.as_bytes()));
     }
 
     #[test]

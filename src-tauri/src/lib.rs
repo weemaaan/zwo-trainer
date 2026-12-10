@@ -282,13 +282,12 @@ fn in_activities(dir: &Path, path: &Path) -> Res<PathBuf> {
 /// (`.power2.fit`) holds the same ride with the meter's power. Returns { path, garminPath, summary }.
 #[tauri::command]
 async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
-    let mut primary = ride.clone();
-    if ride.primary_meter {
-        for s in &mut primary.samples { s.p = s.p2; s.lr = s.b2; }
-    }
+    let mut trainer = ride.clone();
+    trainer.primary_meter = false;
+    let primary = if ride.primary_meter { trainer.meter_ride().unwrap_or_else(|| { let mut r = trainer.clone(); r.primary_meter = true; for s in &mut r.samples { std::mem::swap(&mut s.p, &mut s.p2); } r }) } else { trainer.clone() };
     let (bytes, summary) = fit::encode(&primary, fit::Flavor::Generic)?;
     let (garmin, _) = fit::encode(&primary, fit::Flavor::Garmin)?;
-    let trainer_copy = if ride.primary_meter { Some(fit::encode(&ride, fit::Flavor::Generic)?.0) } else { None };
+    let trainer_copy = if ride.primary_meter { Some(fit::encode(&trainer, fit::Flavor::Generic)?.0) } else { None };
     let meter = ride.meter_ride().map(|m| fit::encode(&m, fit::Flavor::Generic)).transpose()?;
     let profile = app.store.active_id();
     let dir = app.store.activities_dir(&profile);

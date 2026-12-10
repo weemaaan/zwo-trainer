@@ -1,5 +1,7 @@
 // Figures and graphs for the review of a finished ride (opened from the ride summary), from the ride's 1 Hz
-// samples. No DOM and no imports, so scripts/review.test.mjs can run it.
+// samples. No DOM, so scripts/review.test.mjs can run it.
+
+import { validBalance, balanceStats } from "./balance-analysis.js";
 
 const positive = (v) => v != null && v > 0;
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
@@ -49,7 +51,7 @@ const rowOf = (samples) => ({
   turbo: wavg(samples, 'p'),
   meter: wavg(samples, 'p2'),
   diff: difference(samples),
-  balance: wavg(samples, 'b2', (s) => s.p2, (v) => v != null),
+  balance: balanceStats(samples).left,
   hr: wavg(samples, 'hr', null, positive),
   cadence: wavg(samples, 'c', null, positive),
 });
@@ -66,7 +68,7 @@ export function reviewData(samples, segments) {
     meter: col('p2'),
     hr: samples.map((s) => (positive(s.hr) ? s.hr : null)),
     cadence: samples.map((s) => (s.c == null ? null : s.c)),
-    balance: samples.map((s) => (positive(s.p2) && s.b2 != null ? s.b2 : null)),
+    balance: samples.map((s) => (validBalance(s) ? s.b2 : null)),
     target: col('tp'),
   };
   series.right = series.balance.map((v) => (v == null ? null : 100 - v));

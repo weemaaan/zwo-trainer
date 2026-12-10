@@ -22,6 +22,7 @@ import { api } from '../app.js';
 import { bindActions, markEntry } from '../actions.js';
 import { weekDay, segmentText } from '../views/parts.js';
 import { reviewData, chartSvg } from './review.js';
+import { balanceAnalysis } from './balance-analysis.js';
 import { dualAnalysis, durations } from './dual-analysis.js';
 import { applyFtp } from '../views/tests.js';
 import {
@@ -160,9 +161,11 @@ function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMod
   const { has, overall: o } = d;
   const pm = pmReport(ride.samples);
   const dual = dualAnalysis(ride.samples, context.ftp);
+  const bal = balanceAnalysis(ride.samples, context.ftp, context.zones);
   const decimal = v => v == null ? '–' : v.toFixed(1);
   const signed = v => v == null ? '–' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
   const compare = (label, a, b) => html`<tr><td>${label}</td><td>${a}</td><td>${b}</td></tr>`;
+  const balRow = (label, b) => html`<tr><td>${label}</td><td>${b.left == null ? "–" : `${decimal(b.left)} / ${decimal(100-b.left)}`}</td><td>${b.count} / ${b.eligible}</td><td>${b.coverage == null ? "–" : `${decimal(b.coverage)}%`}</td></tr>`;
   const comparison = [
     compare(tHtml('rvDualAvg'), watts(dual.trainer.average), watts(dual.meter.average)),
     compare('NP', watts(dual.trainer.np), watts(dual.meter.np)),
@@ -197,8 +200,14 @@ function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMod
       ${card(tHtml('colPower'), tHtml('rvNote'), html`${key('rv-turbo', tHtml('avgTurbo'))}${has.meter && key('rv-meter', tHtml('liveMeter'))}${key('rv-target', tHtml('rvTarget'))}`, power)}
       ${has.hr && card(tHtml('devHr'), tHtml('rvNote'), key('rv-hr', 'bpm'), chartSvg({ lines: [{ values: d.series.hr, cls: 'rv-hr' }], marks: d.marks, min: Infinity, max: -Infinity, width: 440 }))}
       ${has.cadence && card(tHtml('cadence'), tHtml('rvNote'), key('rv-cad', 'rpm'), chartSvg({ lines: [{ values: d.series.cadence, cls: 'rv-cad' }], marks: d.marks, min: Infinity, max: -Infinity, width: 440 }))}
-      ${has.balance && card(tHtml('avgBalance'), tHtml('rvNote'), html`${key('rv-bal', tHtml('rvLeftShort'))}${key('rv-bal2', tHtml('rvRightShort'))}`, chartSvg({ lines: [{ values: d.series.balance, cls: 'rv-bal' }, { values: d.series.right, cls: 'rv-bal2' }], marks: d.marks, min: 45, max: 55, ref: 50, width: 440 }))}
+      ${has.balance && card(tHtml('avgBalance'), tHtml('rvNote'), html`${key('rv-bal', tHtml('rvLeftShort'))}${key('rv-bal2', tHtml('rvRightShort'))}`, chartSvg({ lines: [{ values: d.series.balance, cls: 'rv-bal' }, { values: d.series.right, cls: 'rv-bal2' }], marks: d.marks, min: 0, max: 100, ref: 50, width: 440, win: 1 }))}
     </div>
+    ${has.balance && html`<h4 class="rv-sub">${tHtml('rvBalanceDetail')}</h4><p>${tHtml('rvBalanceNote')}</p>
+      <div class="rv-tiles">${tile(tHtml('rvBalanceDrift'), bal.drift == null ? '–' : `${signed(bal.drift)} pp`)}</div>
+      <div class="rv-table"><table><thead><tr><th>${tHtml('rvMetric')}</th><th>L / R %</th><th>${tHtml('rvBalanceSamples')}</th><th>${tHtml('rvCoverage')}</th></tr></thead><tbody>
+      ${balRow(tHtml('avgBalance'),bal.overall)}${balRow(tHtml('rvBalanceFirst'),bal.first)}${balRow(tHtml('rvBalanceLast'),bal.last)}
+      ${bal.power.map((b,i)=>balRow(`Z${i+1}`,b))}${bal.cadence.map((b,i)=>balRow(['<60 rpm','60–79 rpm','80–89 rpm','90–99 rpm','100+ rpm'][i],b))}
+      </tbody></table></div>`}
     ${dual.meter.coverage > 0 && html`
       <h4 class="rv-sub">${tHtml('rvDualTitle')}</h4>
       <p>${tHtml('rvDualNote')}</p>
