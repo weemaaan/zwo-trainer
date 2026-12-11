@@ -96,8 +96,8 @@ function settingsRidingTab(s, sh) {
       </div>
       <h3>${tHtml('powerMode')}</h3>
       <div class="form">
-        ${segRow('power-mode', tHtml('powerMode'), [['trainer', tHtml('devTrainer')], ['meter', tHtml('devMeter')], ['match', 'PowerMatch']], powerMode(s.powerMode))}
-        <p class="muted small hint">${tHtml('powerModeHint')}</p>
+        ${segRow('power-mode', tHtml('powerMode'), [['auto', tHtml('automatic')], ['trainer', tHtml('devTrainer')], ['meter', tHtml('devMeter')], ['match', 'PowerMatch']], powerMode(s.powerMode))}
+        <p class="muted small hint">${tHtml('powerModeHint')} ${tHtml('autoPowerHint')}</p>
         ${segRow('pm-preset', 'PowerMatch tuning', [['conservative','Conservative'],['balanced','Balanced'],['responsive','Responsive'],['custom','Custom']], tuning(s.pmTuning).preset)}
         <p class="muted small">Experimental; changes apply to the next ride.</p>
         ${fields.map((k,i)=>html`<label>${['Learning delay (s)','Smoothing (s)','Rate (W/s)','Relative limit (%)','Absolute limit (W)','Minimum cadence (rpm)','Deadband (W)'][i]} <input type="number" data-pm="${k}" value="${tuning(s.pmTuning)[k]}" min="${[3,3,1,5,10,60,2][i]}" max="${[15,15,3,10,30,80,8][i]}" step="1"></label>`)}

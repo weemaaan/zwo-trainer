@@ -78,7 +78,7 @@ pub struct Ride {
 /// FIT devices and Garmin Connect cap workouts at 100 steps; longer ones keep only the name.
 const MAX_STEPS: usize = 100;
 /// Name of the developer field that carries the power meter's readings in each record.
-const METER_FIELD: &str = "Power2";
+const METER_FIELD: &str = "PM Power";
 const TRAINER_FIELD: &str = "Trainer Power";
 /// Developer field with the left share of that power, in percent.
 const BALANCE_FIELD: &str = "Power2 Balance L";
@@ -323,14 +323,26 @@ pub enum Flavor {
     Garmin,
 }
 
+fn record_times(s: &[Sample]) -> Vec<u32> {
+    let ts = |wall_ms: i64| ((wall_ms / 1000) - FIT_EPOCH).max(0) as u32;
+    // Use one-second increments for ordinary sampling jitter; retain real gaps.
+    let mut times = vec![ts(s[0].wall)];
+    for pair in s.windows(2) {
+        let gap = pair[1].wall.saturating_sub(pair[0].wall);
+        let step = if gap >= 2500 { ((gap.saturating_add(500) / 1000).min(u32::MAX as i64)) as u32 } else { 1 };
+        times.push(times.last().copied().unwrap().saturating_add(step));
+    }
+    times
+}
+
 pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String> {
     let s = &ride.samples;
     if s.is_empty() {
         return Err("No data recorded".into());
     }
-    let ts = |wall_ms: i64| ((wall_ms / 1000) - FIT_EPOCH).max(0) as u32;
-    let start = ts(s[0].wall);
-    let end = ts(s[s.len() - 1].wall);
+    let times = record_times(s);
+    let start = times[0];
+    let end = times[s.len() - 1];
 
     let mut w = Writer::new();
     // file_id
@@ -379,21 +391,25 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
         }
     }
     // a second power source goes into every record as a developer field, described once up front
-    let has_meter = s.iter().any(|x| x.p2.is_some());
-    if has_meter || s.iter().any(|x| x.b2.is_some()) {
-        // developer_data_id
+    let meter_power = |x: &Sample| if ride.primary_meter { x.p } else { x.p2 };
+    let trainer_power = |x: &Sample| if ride.primary_meter { x.p2 } else { x.p };
+    let has_meter = s.iter().any(|x| meter_power(x).is_some());
+    let has_trainer = s.iter().any(|x| trainer_power(x).is_some());
+    if has_meter || has_trainer || s.iter().any(|x| x.b2.is_some()) {
         w.msg(8, 207, &[(1, V::Bytes(APP_ID.to_vec())), (3, V::U8(Some(0)))]);
     }
-    if has_meter {
-        // field_description
-        w.msg(9, 206, &[
-            (0, V::U8(Some(0))),                // developer_data_index
-            (1, V::U8(Some(0))),                // field_definition_number
-            (2, V::U8(Some(0x84))),             // fit_base_type_id = uint16
-            (3, V::text(if ride.primary_meter { TRAINER_FIELD } else { METER_FIELD }, MAX_NAME)), // field_name
-            (8, V::text("watts", MAX_NAME)),    // units
-            (14, V::U16(Some(20))),             // native_mesg_num = record
-        ]);
+    // Keep field numbers distinct from the historical mode-dependent field 0.
+    for (present, number, name) in [(has_meter, 2, METER_FIELD), (has_trainer, 3, TRAINER_FIELD)] {
+        if present {
+            w.msg(9, 206, &[
+                (0, V::U8(Some(0))),
+                (1, V::U8(Some(number))),
+                (2, V::U8(Some(0x84))),
+                (3, V::text(name, MAX_NAME)),
+                (8, V::text("watts", MAX_NAME)),
+                (14, V::U16(Some(20))),
+            ]);
+        }
     }
     let has_balance = s.iter().any(|x| x.b2.is_some());
     if has_balance {
@@ -416,22 +432,23 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
     let mut lap_start = start;
     let mut laps: Vec<(u32, u32, Agg)> = vec![];
     let mut dist = 0.0f64;
-    let mut prev_wall = s[0].wall;
     let mut prev_seg = s[0].seg;
 
     for (i, smp) in s.iter().enumerate() {
-        let t = ts(smp.wall);
+        let t = times[i];
         if i > 0 && smp.seg != prev_seg {
-            laps.push((lap_start, ts(prev_wall), lap));
+            laps.push((lap_start, times[i - 1], lap));
             lap = Agg::default();
             lap_start = t;
         }
-        let dt = if i == 0 { 1.0 } else { ((smp.wall - prev_wall) as f64 / 1000.0).clamp(0.0, 5.0) };
+        let dt = 1.0;
         let inc = smp.v.map(|v| v / 3.6 * dt).unwrap_or(0.0);
         dist += inc;
         total.add(smp, inc);
         lap.add(smp, inc);
-        let mut meter: Vec<(u8, V)> = has_meter.then(|| (0, V::U16(u16o(smp.p2.filter(|p| *p >= 0.0))))).into_iter().collect();
+        let mut meter: Vec<(u8, V)> = Vec::new();
+        if has_meter { meter.push((2, V::U16(u16o(meter_power(smp).filter(|p| *p >= 0.0))))); }
+        if has_trainer { meter.push((3, V::U16(u16o(trainer_power(smp).filter(|p| *p >= 0.0))))); }
         let percent = |v: Option<f64>| v.filter(|v| (0.0..=100.0).contains(v)).map(|v| v.round() as u8);
         if has_balance {
             meter.push((1, V::U8(percent(smp.b2))));
@@ -448,7 +465,6 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
             native.push((30, V::U8(percent(smp.lr).map(|left| 0x80 | (100 - left)))));
         }
         w.msg_dev(1, 20, &native, &meter);
-        prev_wall = smp.wall;
         prev_seg = smp.seg;
     }
     laps.push((lap_start, end, lap));
@@ -607,6 +623,16 @@ mod tests {
     }
 
     #[test]
+    fn record_times_remove_jitter_and_keep_pause() {
+        let mut r = sample_ride();
+        r.samples.truncate(5);
+        let base = r.samples[0].wall;
+        for (s, offset) in r.samples.iter_mut().zip([0, 700, 2100, 58100, 59000]) { s.wall = base + offset; }
+        let times = record_times(&r.samples);
+        assert_eq!(times.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>(), vec![1, 1, 56, 1]);
+    }
+
+    #[test]
     fn clock_stepping_back_is_survived() {
         // the system clock jumps back 2 h in the middle of the ride
         let mut r = sample_ride();
@@ -642,6 +668,7 @@ mod tests {
         let mut r = sample_ride();
         let (plain, _) = encode(&r, Flavor::Generic).unwrap();
         assert!(!plain.windows(METER_FIELD.len()).any(|w| w == METER_FIELD.as_bytes()));
+        assert!(plain.windows(TRAINER_FIELD.len()).any(|w| w == TRAINER_FIELD.as_bytes()));
         for s in r.samples.iter_mut().skip(1) {
             s.p2 = s.p.map(|p| p + 10.0);
         }
@@ -702,6 +729,7 @@ mod tests {
         let (bytes, _) = encode(&m, Flavor::Generic).unwrap();
         assert_eq!(crc16(&bytes), 0);
         assert!(bytes.windows(TRAINER_FIELD.len()).any(|w| w == TRAINER_FIELD.as_bytes()));
+        assert!(bytes.windows(METER_FIELD.len()).any(|w| w == METER_FIELD.as_bytes()));
     }
 
     #[test]

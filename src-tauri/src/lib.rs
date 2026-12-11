@@ -287,7 +287,7 @@ async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
     let primary = if ride.primary_meter { trainer.meter_ride().unwrap_or_else(|| { let mut r = trainer.clone(); r.primary_meter = true; for s in &mut r.samples { std::mem::swap(&mut s.p, &mut s.p2); } r }) } else { trainer.clone() };
     let (bytes, summary) = fit::encode(&primary, fit::Flavor::Generic)?;
     let (garmin, _) = fit::encode(&primary, fit::Flavor::Garmin)?;
-    let trainer_copy = if ride.primary_meter { Some(fit::encode(&trainer, fit::Flavor::Generic)?.0) } else { None };
+    let trainer_copy = if ride.primary_meter && trainer.samples.iter().any(|s| s.p.is_some()) { Some(fit::encode(&trainer, fit::Flavor::Generic)?.0) } else { None };
     let meter = ride.meter_ride().map(|m| fit::encode(&m, fit::Flavor::Generic)).transpose()?;
     let profile = app.store.active_id();
     let dir = app.store.activities_dir(&profile);

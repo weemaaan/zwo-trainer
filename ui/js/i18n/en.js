@@ -327,6 +327,8 @@ export const en = {
   'diff.hard': 'Hard',
   grpSounds: 'Sounds',
   powerMode: 'Power management',
+  autoPowerWaiting: 'Waiting for fresh power data',
+  autoPowerHint: 'Auto selects PowerMatch when both devices are ready and ERG is available, otherwise the available power source. The recording source stays fixed.',
   powerModeHint: 'Trainer uses native power. Meter uses external power for statistics. PowerMatch also adjusts ERG gradually (experimental). Missing external power is not replaced in recordings.',
   pmWaiting: 'native ERG',
   cadenceSource: 'Cadence source',

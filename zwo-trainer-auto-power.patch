@@ -1,0 +1,395 @@
+diff --git a/scripts/cadence.test.mjs b/scripts/cadence.test.mjs
+index e6fdb62..8b8bdb0 100644
+--- a/scripts/cadence.test.mjs
++++ b/scripts/cadence.test.mjs
+@@ -24,3 +24,10 @@ test('old or invalid preferences default to automatic', () => {
+     assert.equal(selectCadence(v, 85, 92), 92);
+   }
+ });
++
++test('implausible cadence is missing, not clipped or replaced in fixed mode',()=>{
++ assert.equal(selectCadence('meter',90,602),null);
++ assert.equal(selectCadence('auto',90,602),90);
++ assert.equal(selectCadence('trainer',-1,90),null);
++ assert.equal(selectCadence('auto',90,0),0);
++});
+diff --git a/scripts/power-mode.test.mjs b/scripts/power-mode.test.mjs
+index 03562da..465b501 100644
+--- a/scripts/power-mode.test.mjs
++++ b/scripts/power-mode.test.mjs
+@@ -6,3 +6,9 @@ test('primary selection preserves raw data and missing values',()=>{const s=[{p:
+ test('gradual correction converges for higher meter',()=>{const m=new PowerMatch();let cmd=250;for(let i=0;i<60;i++){const next=m.update({...input,trainer:cmd,meter:cmd*1.05,now:i*1000});assert.ok(Math.abs(next-cmd)<=2);cmd=next;}assert.ok(cmd>=237&&cmd<=240);});
+ test('correction bounded in both directions',()=>{for(const delta of [-100,100]){const m=new PowerMatch();let cmd=250;for(let i=0;i<60;i++)cmd=m.update({...input,trainer:cmd,meter:cmd+delta,now:i*1000});assert.ok(cmd>=225&&cmd<=275);}});
+ test('dropout, low cadence, disabled and segment changes reset',()=>{for(const change of [{meter:null},{cadence:40},{enabled:false},{segment:1}]){const m=new PowerMatch();for(let i=0;i<10;i++)m.update({...input,now:i*1000});assert.equal(m.update({...input,...change,now:10000}),250);assert.equal(m.active,false);}});
++
++test('auto resolves fresh zero and positive power, and requires ERG for matching', async()=>{
++ const {resolvePowerMode}=await import('../ui/js/ride/power-mode.js');
++ for(const [trainer,meter,canErg,want] of [[0,0,true,'match'],[200,null,true,'trainer'],[null,0,false,'meter'],[200,210,false,'meter'],[null,null,true,null]]) assert.equal(resolvePowerMode('auto',{trainer,meter,canErg}),want);
++ assert.equal(resolvePowerMode('trainer',{trainer:null,meter:210,canErg:true}),'trainer');
++});
+diff --git a/src-tauri/src/fit.rs b/src-tauri/src/fit.rs
+index cce0cb2..b745e71 100644
+--- a/src-tauri/src/fit.rs
++++ b/src-tauri/src/fit.rs
+@@ -78,7 +78,7 @@ pub struct Ride {
+ /// FIT devices and Garmin Connect cap workouts at 100 steps; longer ones keep only the name.
+ const MAX_STEPS: usize = 100;
+ /// Name of the developer field that carries the power meter's readings in each record.
+-const METER_FIELD: &str = "Power2";
++const METER_FIELD: &str = "PM Power";
+ const TRAINER_FIELD: &str = "Trainer Power";
+ /// Developer field with the left share of that power, in percent.
+ const BALANCE_FIELD: &str = "Power2 Balance L";
+@@ -323,14 +323,26 @@ pub enum Flavor {
+     Garmin,
+ }
+ 
++fn record_times(s: &[Sample]) -> Vec<u32> {
++    let ts = |wall_ms: i64| ((wall_ms / 1000) - FIT_EPOCH).max(0) as u32;
++    // Use one-second increments for ordinary sampling jitter; retain real gaps.
++    let mut times = vec![ts(s[0].wall)];
++    for pair in s.windows(2) {
++        let gap = pair[1].wall.saturating_sub(pair[0].wall);
++        let step = if gap >= 2500 { ((gap.saturating_add(500) / 1000).min(u32::MAX as i64)) as u32 } else { 1 };
++        times.push(times.last().copied().unwrap().saturating_add(step));
++    }
++    times
++}
++
+ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String> {
+     let s = &ride.samples;
+     if s.is_empty() {
+         return Err("No data recorded".into());
+     }
+-    let ts = |wall_ms: i64| ((wall_ms / 1000) - FIT_EPOCH).max(0) as u32;
+-    let start = ts(s[0].wall);
+-    let end = ts(s[s.len() - 1].wall);
++    let times = record_times(s);
++    let start = times[0];
++    let end = times[s.len() - 1];
+ 
+     let mut w = Writer::new();
+     // file_id
+@@ -379,21 +391,25 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
+         }
+     }
+     // a second power source goes into every record as a developer field, described once up front
+-    let has_meter = s.iter().any(|x| x.p2.is_some());
+-    if has_meter || s.iter().any(|x| x.b2.is_some()) {
+-        // developer_data_id
++    let meter_power = |x: &Sample| if ride.primary_meter { x.p } else { x.p2 };
++    let trainer_power = |x: &Sample| if ride.primary_meter { x.p2 } else { x.p };
++    let has_meter = s.iter().any(|x| meter_power(x).is_some());
++    let has_trainer = s.iter().any(|x| trainer_power(x).is_some());
++    if has_meter || has_trainer || s.iter().any(|x| x.b2.is_some()) {
+         w.msg(8, 207, &[(1, V::Bytes(APP_ID.to_vec())), (3, V::U8(Some(0)))]);
+     }
+-    if has_meter {
+-        // field_description
+-        w.msg(9, 206, &[
+-            (0, V::U8(Some(0))),                // developer_data_index
+-            (1, V::U8(Some(0))),                // field_definition_number
+-            (2, V::U8(Some(0x84))),             // fit_base_type_id = uint16
+-            (3, V::text(if ride.primary_meter { TRAINER_FIELD } else { METER_FIELD }, MAX_NAME)), // field_name
+-            (8, V::text("watts", MAX_NAME)),    // units
+-            (14, V::U16(Some(20))),             // native_mesg_num = record
+-        ]);
++    // Keep field numbers distinct from the historical mode-dependent field 0.
++    for (present, number, name) in [(has_meter, 2, METER_FIELD), (has_trainer, 3, TRAINER_FIELD)] {
++        if present {
++            w.msg(9, 206, &[
++                (0, V::U8(Some(0))),
++                (1, V::U8(Some(number))),
++                (2, V::U8(Some(0x84))),
++                (3, V::text(name, MAX_NAME)),
++                (8, V::text("watts", MAX_NAME)),
++                (14, V::U16(Some(20))),
++            ]);
++        }
+     }
+     let has_balance = s.iter().any(|x| x.b2.is_some());
+     if has_balance {
+@@ -416,22 +432,23 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
+     let mut lap_start = start;
+     let mut laps: Vec<(u32, u32, Agg)> = vec![];
+     let mut dist = 0.0f64;
+-    let mut prev_wall = s[0].wall;
+     let mut prev_seg = s[0].seg;
+ 
+     for (i, smp) in s.iter().enumerate() {
+-        let t = ts(smp.wall);
++        let t = times[i];
+         if i > 0 && smp.seg != prev_seg {
+-            laps.push((lap_start, ts(prev_wall), lap));
++            laps.push((lap_start, times[i - 1], lap));
+             lap = Agg::default();
+             lap_start = t;
+         }
+-        let dt = if i == 0 { 1.0 } else { ((smp.wall - prev_wall) as f64 / 1000.0).clamp(0.0, 5.0) };
++        let dt = 1.0;
+         let inc = smp.v.map(|v| v / 3.6 * dt).unwrap_or(0.0);
+         dist += inc;
+         total.add(smp, inc);
+         lap.add(smp, inc);
+-        let mut meter: Vec<(u8, V)> = has_meter.then(|| (0, V::U16(u16o(smp.p2.filter(|p| *p >= 0.0))))).into_iter().collect();
++        let mut meter: Vec<(u8, V)> = Vec::new();
++        if has_meter { meter.push((2, V::U16(u16o(meter_power(smp).filter(|p| *p >= 0.0))))); }
++        if has_trainer { meter.push((3, V::U16(u16o(trainer_power(smp).filter(|p| *p >= 0.0))))); }
+         let percent = |v: Option<f64>| v.filter(|v| (0.0..=100.0).contains(v)).map(|v| v.round() as u8);
+         if has_balance {
+             meter.push((1, V::U8(percent(smp.b2))));
+@@ -448,7 +465,6 @@ pub fn encode(ride: &Ride, flavor: Flavor) -> Result<(Vec<u8>, Summary), String>
+             native.push((30, V::U8(percent(smp.lr).map(|left| 0x80 | (100 - left)))));
+         }
+         w.msg_dev(1, 20, &native, &meter);
+-        prev_wall = smp.wall;
+         prev_seg = smp.seg;
+     }
+     laps.push((lap_start, end, lap));
+@@ -606,6 +622,16 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn record_times_remove_jitter_and_keep_pause() {
++        let mut r = sample_ride();
++        r.samples.truncate(5);
++        let base = r.samples[0].wall;
++        for (s, offset) in r.samples.iter_mut().zip([0, 700, 2100, 58100, 59000]) { s.wall = base + offset; }
++        let times = record_times(&r.samples);
++        assert_eq!(times.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>(), vec![1, 1, 56, 1]);
++    }
++
+     #[test]
+     fn clock_stepping_back_is_survived() {
+         // the system clock jumps back 2 h in the middle of the ride
+@@ -642,6 +668,7 @@ mod tests {
+         let mut r = sample_ride();
+         let (plain, _) = encode(&r, Flavor::Generic).unwrap();
+         assert!(!plain.windows(METER_FIELD.len()).any(|w| w == METER_FIELD.as_bytes()));
++        assert!(plain.windows(TRAINER_FIELD.len()).any(|w| w == TRAINER_FIELD.as_bytes()));
+         for s in r.samples.iter_mut().skip(1) {
+             s.p2 = s.p.map(|p| p + 10.0);
+         }
+@@ -702,6 +729,7 @@ mod tests {
+         let (bytes, _) = encode(&m, Flavor::Generic).unwrap();
+         assert_eq!(crc16(&bytes), 0);
+         assert!(bytes.windows(TRAINER_FIELD.len()).any(|w| w == TRAINER_FIELD.as_bytes()));
++        assert!(bytes.windows(METER_FIELD.len()).any(|w| w == METER_FIELD.as_bytes()));
+     }
+ 
+     #[test]
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 005829b..9da0a1d 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -287,7 +287,7 @@ async fn save_activity(app: State<'_, App>, ride: fit::Ride) -> Res<Value> {
+     let primary = if ride.primary_meter { trainer.meter_ride().unwrap_or_else(|| { let mut r = trainer.clone(); r.primary_meter = true; for s in &mut r.samples { std::mem::swap(&mut s.p, &mut s.p2); } r }) } else { trainer.clone() };
+     let (bytes, summary) = fit::encode(&primary, fit::Flavor::Generic)?;
+     let (garmin, _) = fit::encode(&primary, fit::Flavor::Garmin)?;
+-    let trainer_copy = if ride.primary_meter { Some(fit::encode(&trainer, fit::Flavor::Generic)?.0) } else { None };
++    let trainer_copy = if ride.primary_meter && trainer.samples.iter().any(|s| s.p.is_some()) { Some(fit::encode(&trainer, fit::Flavor::Generic)?.0) } else { None };
+     let meter = ride.meter_ride().map(|m| fit::encode(&m, fit::Flavor::Generic)).transpose()?;
+     let profile = app.store.active_id();
+     let dir = app.store.activities_dir(&profile);
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index 8337d04..2136390 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -32,7 +32,7 @@ fn default_settings() -> Value {
+         "zwoDir": default_zwo_dir(),
+         "devices": {},
+         "cadenceSource": "auto",
+-        "powerMode": "trainer",
++        "powerMode": "auto",
+         "overlay": { "power": true, "power2": true, "cadence": false, "hr": true },
+         "bests": {},
+         "garmin": { "autoOpen": false }
+@@ -107,7 +107,9 @@ fn merge_defaults(v: &mut Value, d: &Value) {
+ 
+ pub(crate) fn normalize_profile(p: &mut Value, id: &str) {
+     let name = p.get("name").and_then(Value::as_str).unwrap_or("Rider").to_string();
+-    merge_defaults(p, &default_profile(id, &name));
++    let mut defaults = default_profile(id, &name);
++    defaults["settings"]["powerMode"] = json!("trainer");
++    merge_defaults(p, &defaults);
+     p["id"] = json!(id);
+ }
+ 
+diff --git a/ui/js/cadence.js b/ui/js/cadence.js
+index f084322..fd5e87e 100644
+--- a/ui/js/cadence.js
++++ b/ui/js/cadence.js
+@@ -2,6 +2,8 @@
+ export const cadenceSource = (value) => ['auto', 'trainer', 'meter'].includes(value) ? value : 'auto';
+ 
+ export function selectCadence(source, trainer, meter) {
++  const valid = v => Number.isFinite(v) && v >= 0 && v <= 220 ? v : null;
++  trainer = valid(trainer); meter = valid(meter);
+   switch (cadenceSource(source)) {
+     case 'trainer': return trainer ?? null;
+     case 'meter': return meter ?? null;
+diff --git a/ui/js/core.js b/ui/js/core.js
+index f99a822..ade1dff 100644
+--- a/ui/js/core.js
++++ b/ui/js/core.js
+@@ -134,7 +134,11 @@ function lastRiddenText(file) {
+ }
+ 
+ // treat values older than 4 s as missing
+-const current = (k) => (Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null);
++const current = (k) => {
++  if (['power2', 'balance2', 'cadence2'].includes(k) && (!meter.connected || meter.reconnecting)) return null;
++  if (['power', 'cadence', 'speed'].includes(k) && (!trainer.connected || trainer.reconnecting)) return null;
++  return Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null;
++};
+ // Automatic prefers the meter; explicit sources never silently switch devices.
+ const fresh = (k) => (k === 'cadence' ? selectCadence(state?.settings?.cadenceSource, current('cadence'), current('cadence2')) : current(k));
+ 
+diff --git a/ui/js/i18n/de.js b/ui/js/i18n/de.js
+index fd79ec9..2e77cc2 100644
+--- a/ui/js/i18n/de.js
++++ b/ui/js/i18n/de.js
+@@ -326,6 +326,8 @@ export const de = {
+   'diff.hard': 'Schwer',
+   grpSounds: 'Töne',
+   powerMode: 'Leistungssteuerung',
++  autoPowerWaiting: 'Warte auf aktuelle Leistungsdaten',
++  autoPowerHint: 'Automatisch wählt PowerMatch bei zwei verfügbaren Geräten mit ERG, sonst die verfügbare Leistungsquelle. Die Aufnahmequelle bleibt fest.',
+   powerModeHint: 'Trainer nutzt eigene Leistung. Leistungsmesser nutzt externe Werte. PowerMatch korrigiert ERG langsam (experimentell). Fehlende externe Werte werden nicht ersetzt.',
+   pmWaiting: 'natives ERG',
+   cadenceSource: 'Trittfrequenzquelle',
+diff --git a/ui/js/i18n/en.js b/ui/js/i18n/en.js
+index c913ed0..7bc2476 100644
+--- a/ui/js/i18n/en.js
++++ b/ui/js/i18n/en.js
+@@ -327,6 +327,8 @@ export const en = {
+   'diff.hard': 'Hard',
+   grpSounds: 'Sounds',
+   powerMode: 'Power management',
++  autoPowerWaiting: 'Waiting for fresh power data',
++  autoPowerHint: 'Auto selects PowerMatch when both devices are ready and ERG is available, otherwise the available power source. The recording source stays fixed.',
+   powerModeHint: 'Trainer uses native power. Meter uses external power for statistics. PowerMatch also adjusts ERG gradually (experimental). Missing external power is not replaced in recordings.',
+   pmWaiting: 'native ERG',
+   cadenceSource: 'Cadence source',
+diff --git a/ui/js/i18n/fr.js b/ui/js/i18n/fr.js
+index fd097e1..50e12c3 100644
+--- a/ui/js/i18n/fr.js
++++ b/ui/js/i18n/fr.js
+@@ -326,6 +326,8 @@ export const fr = {
+   'diff.hard': 'Difficile',
+   grpSounds: 'Sons',
+   powerMode: 'Gestion de puissance',
++  autoPowerWaiting: 'En attente de données de puissance',
++  autoPowerHint: 'Le mode automatique choisit PowerMatch si les deux appareils et ERG sont disponibles, sinon la source disponible. La source reste fixe.',
+   powerModeHint: 'Le home trainer utilise sa puissance. Le capteur utilise les mesures externes. PowerMatch ajuste aussi progressivement ERG (expérimental). Les mesures externes manquantes ne sont pas remplacées.',
+   pmWaiting: 'ERG natif',
+   cadenceSource: 'Source de cadence',
+diff --git a/ui/js/ride/power-mode.js b/ui/js/ride/power-mode.js
+index 2084311..0b8f326 100644
+--- a/ui/js/ride/power-mode.js
++++ b/ui/js/ride/power-mode.js
+@@ -1,7 +1,12 @@
+ import { tuning } from './pm-diagnostics.js';
+ // Measurement selection is independent of the trainer's resistance controller.
+-export const powerMode = v => ['trainer','meter','match'].includes(v) ? v : 'trainer';
+-export const primaryKey = mode => powerMode(mode) === 'trainer' ? 'power' : 'power2';
++export const powerMode = v => ['auto','trainer','meter','match'].includes(v) ? v : 'trainer';
++export function resolvePowerMode(mode, {trainer, meter, canErg}) {
++  if (powerMode(mode) !== 'auto') return powerMode(mode);
++  if (Number.isFinite(meter) && meter >= 0) return Number.isFinite(trainer) && trainer >= 0 && canErg ? 'match' : 'meter';
++  return Number.isFinite(trainer) && trainer >= 0 ? 'trainer' : null;
++}
++export const primaryKey = mode => ['meter','match'].includes(powerMode(mode)) ? 'power2' : 'power';
+ export const primarySamples = (samples, mode) => primaryKey(mode) === 'power' ? samples : samples.map(s => ({...s, p:s.p2}));
+ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi,v));
+ // Conservative offset estimator, not a second fast ERG feedback loop. Only learn at steady cadence.
+diff --git a/ui/js/ride/ride.js b/ui/js/ride/ride.js
+index 4e305ca..5d2efe8 100644
+--- a/ui/js/ride/ride.js
++++ b/ui/js/ride/ride.js
+@@ -31,7 +31,7 @@ import { updFound, updLater, showUpdateCard } from '../updates.js';
+ import { coach } from './coach.js';
+ import { segmentAverages } from './segment.js';
+ import { createFeed, ridePayload } from '../hass.js';
+-import { powerMode, primaryKey, PowerMatch } from './power-mode.js';
++import { powerMode, resolvePowerMode, primaryKey, PowerMatch } from './power-mode.js';
+ import { states } from './pm-diagnostics.js';
+ import { chartSvg } from './review.js';
+ import { finishRide } from './summary.js';
+@@ -118,7 +118,8 @@ class Ride {
+     this.started = false;
+     this.intensity = 100;
+     this.samples = [];
+-    this.powerMode = powerMode(state.settings.powerMode);
++    this.requestedPowerMode = powerMode(state.settings.powerMode);
++    this.powerMode = this.requestedPowerMode === 'auto' ? 'trainer' : this.requestedPowerMode;
+     this.match = new PowerMatch(state.settings.pmTuning);
+     this.commandW = null;
+     this.lastSec = -1;
+@@ -173,10 +174,10 @@ class Ride {
+     rt.hidden = false;
+     $('#btn-compact').hidden = false;
+     mount(r, html`
+-      ${this.powerMode === 'match' && html`<details class="panel review" id="pm-diag"><summary>PowerMatch diagnostics</summary><div id="pm-readout"></div><div id="pm-chart"></div></details>`}
++      ${(this.powerMode === 'match' || this.requestedPowerMode === 'auto') && html`<details class="panel review" id="pm-diag" hidden><summary>PowerMatch diagnostics</summary><div id="pm-readout"></div><div id="pm-chart"></div></details>`}
+       <div class="ride-top">
+         <section class="panel live">
+-          <header class="ph"><span class="ph-dot" id="live-dot"></span><b>${tHtml('live')}</b>${IC.pulse}<span class="ph-status" id="live-status"></span></header>
++          <header class="ph"><span class="ph-dot" id="live-dot"></span><b>${tHtml('live')}</b>${IC.pulse}<span id="primary-source"></span><span class="ph-status" id="live-status"></span></header>
+           <div class="live-body">
+             <button class="gauge" id="gauge" title="${tText('gaugeTitle')}" aria-label="${tText('gaugeAria')}" aria-pressed="false">
+               <div class="gauge-mount"></div>
+@@ -509,7 +510,16 @@ class Ride {
+   /** Start, pause or resume. auto = true when auto-pause triggered it (resumes by pedalling). */
+   toggle(auto = false) {
+     if (this.ending) return;
+-    if (!this.started) { this.started = true; this.startedAt = new Date(); $('#ready')?.remove(); }
++    if (!this.started) {
++      const resolved = resolvePowerMode(this.requestedPowerMode, {
++        trainer: trainer.connected && !trainer.reconnecting ? fresh('power') : null,
++        meter: meter.connected && !meter.reconnecting ? fresh('power2') : null,
++        canErg: trainer.canErg,
++      });
++      if (!resolved) { this.hint(t('autoPowerWaiting')); return; }
++      this.powerMode = resolved;
++      this.started = true; this.startedAt = new Date(); $('#ready')?.remove();
++    }
+     this.running = !this.running;
+     this.match.reset();
+     this.autoPaused = !this.running && auto;
+@@ -575,8 +585,8 @@ class Ride {
+     this.autoPause(realDt);
+ 
+     // auto-start when the rider starts pedalling
+-    if (!this.started && trainer.connected) {
+-      this.autoStartCount = (this.primaryPower > 20 || fresh('cadence') > 20) ? this.autoStartCount + 1 : 0;
++    if (!this.started && (trainer.connected || meter.connected)) {
++      this.autoStartCount = (this.primaryPower > 20 || (this.requestedPowerMode === 'auto' && fresh('power2') > 20) || fresh('cadence') > 20) ? this.autoStartCount + 1 : 0;
+       if (this.autoStartCount >= 8) this.toggle();
+     }
+ 
+@@ -799,6 +809,8 @@ class Ride {
+   }
+   renderLive({ s, F, allOut, freeLike, vsActive, pShow: p, p2Show: p2, c, hr, gt, cLo, cHi, cadState, live }) {
+     const diag=this.q('pm-diag');
++    if (diag) diag.hidden = this.powerMode !== 'match';
++    setText(this.q('primary-source'), `${t(this.powerMode === 'trainer' ? 'devTrainer' : 'devMeter')}${this.primaryPower == null ? ' · —' : ''}`);
+     if(diag?.open && (!this.pmPaint || performance.now()-this.pmPaint>=1000)) {
+       this.pmPaint=performance.now();
+       const a=this.pmSnapshot(), m=fresh('power2'), fmt=v=>v==null?'–':Math.round(v);
+diff --git a/ui/js/views/settings.js b/ui/js/views/settings.js
+index 98346fe..a2db3d4 100644
+--- a/ui/js/views/settings.js
++++ b/ui/js/views/settings.js
+@@ -96,8 +96,8 @@ function settingsRidingTab(s, sh) {
+       </div>
+       <h3>${tHtml('powerMode')}</h3>
+       <div class="form">
+-        ${segRow('power-mode', tHtml('powerMode'), [['trainer', tHtml('devTrainer')], ['meter', tHtml('devMeter')], ['match', 'PowerMatch']], powerMode(s.powerMode))}
+-        <p class="muted small hint">${tHtml('powerModeHint')}</p>
++        ${segRow('power-mode', tHtml('powerMode'), [['auto', tHtml('automatic')], ['trainer', tHtml('devTrainer')], ['meter', tHtml('devMeter')], ['match', 'PowerMatch']], powerMode(s.powerMode))}
++        <p class="muted small hint">${tHtml('powerModeHint')} ${tHtml('autoPowerHint')}</p>
+         ${segRow('pm-preset', 'PowerMatch tuning', [['conservative','Conservative'],['balanced','Balanced'],['responsive','Responsive'],['custom','Custom']], tuning(s.pmTuning).preset)}
+         <p class="muted small">Experimental; changes apply to the next ride.</p>
+         ${fields.map((k,i)=>html`<label>${['Learning delay (s)','Smoothing (s)','Rate (W/s)','Relative limit (%)','Absolute limit (W)','Minimum cadence (rpm)','Deadband (W)'][i]} <input type="number" data-pm="${k}" value="${tuning(s.pmTuning)[k]}" min="${[3,3,1,5,10,60,2][i]}" max="${[15,15,3,10,30,80,8][i]}" step="1"></label>`)}

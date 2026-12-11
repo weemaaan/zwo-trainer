@@ -1,7 +1,12 @@
 import { tuning } from './pm-diagnostics.js';
 // Measurement selection is independent of the trainer's resistance controller.
-export const powerMode = v => ['trainer','meter','match'].includes(v) ? v : 'trainer';
-export const primaryKey = mode => powerMode(mode) === 'trainer' ? 'power' : 'power2';
+export const powerMode = v => ['auto','trainer','meter','match'].includes(v) ? v : 'trainer';
+export function resolvePowerMode(mode, {trainer, meter, canErg}) {
+  if (powerMode(mode) !== 'auto') return powerMode(mode);
+  if (Number.isFinite(meter) && meter >= 0) return Number.isFinite(trainer) && trainer >= 0 && canErg ? 'match' : 'meter';
+  return Number.isFinite(trainer) && trainer >= 0 ? 'trainer' : null;
+}
+export const primaryKey = mode => ['meter','match'].includes(powerMode(mode)) ? 'power2' : 'power';
 export const primarySamples = (samples, mode) => primaryKey(mode) === 'power' ? samples : samples.map(s => ({...s, p:s.p2}));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi,v));
 // Conservative offset estimator, not a second fast ERG feedback loop. Only learn at steady cadence.

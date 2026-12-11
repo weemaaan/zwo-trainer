@@ -31,7 +31,7 @@ import { updFound, updLater, showUpdateCard } from '../updates.js';
 import { coach } from './coach.js';
 import { segmentAverages } from './segment.js';
 import { createFeed, ridePayload } from '../hass.js';
-import { powerMode, primaryKey, PowerMatch } from './power-mode.js';
+import { powerMode, resolvePowerMode, primaryKey, PowerMatch } from './power-mode.js';
 import { states } from './pm-diagnostics.js';
 import { chartSvg } from './review.js';
 import { finishRide } from './summary.js';
@@ -118,7 +118,8 @@ class Ride {
     this.started = false;
     this.intensity = 100;
     this.samples = [];
-    this.powerMode = powerMode(state.settings.powerMode);
+    this.requestedPowerMode = powerMode(state.settings.powerMode);
+    this.powerMode = this.requestedPowerMode === 'auto' ? 'trainer' : this.requestedPowerMode;
     this.match = new PowerMatch(state.settings.pmTuning);
     this.commandW = null;
     this.lastSec = -1;
@@ -173,10 +174,10 @@ class Ride {
     rt.hidden = false;
     $('#btn-compact').hidden = false;
     mount(r, html`
-      ${this.powerMode === 'match' && html`<details class="panel review" id="pm-diag"><summary>PowerMatch diagnostics</summary><div id="pm-readout"></div><div id="pm-chart"></div></details>`}
+      ${(this.powerMode === 'match' || this.requestedPowerMode === 'auto') && html`<details class="panel review" id="pm-diag" hidden><summary>PowerMatch diagnostics</summary><div id="pm-readout"></div><div id="pm-chart"></div></details>`}
       <div class="ride-top">
         <section class="panel live">
-          <header class="ph"><span class="ph-dot" id="live-dot"></span><b>${tHtml('live')}</b>${IC.pulse}<span class="ph-status" id="live-status"></span></header>
+          <header class="ph"><span class="ph-dot" id="live-dot"></span><b>${tHtml('live')}</b>${IC.pulse}<span id="primary-source"></span><span class="ph-status" id="live-status"></span></header>
           <div class="live-body">
             <button class="gauge" id="gauge" title="${tText('gaugeTitle')}" aria-label="${tText('gaugeAria')}" aria-pressed="false">
               <div class="gauge-mount"></div>
@@ -509,7 +510,16 @@ class Ride {
   /** Start, pause or resume. auto = true when auto-pause triggered it (resumes by pedalling). */
   toggle(auto = false) {
     if (this.ending) return;
-    if (!this.started) { this.started = true; this.startedAt = new Date(); $('#ready')?.remove(); }
+    if (!this.started) {
+      const resolved = resolvePowerMode(this.requestedPowerMode, {
+        trainer: trainer.connected && !trainer.reconnecting ? fresh('power') : null,
+        meter: meter.connected && !meter.reconnecting ? fresh('power2') : null,
+        canErg: trainer.canErg,
+      });
+      if (!resolved) { this.hint(t('autoPowerWaiting')); return; }
+      this.powerMode = resolved;
+      this.started = true; this.startedAt = new Date(); $('#ready')?.remove();
+    }
     this.running = !this.running;
     this.match.reset();
     this.autoPaused = !this.running && auto;
@@ -575,8 +585,8 @@ class Ride {
     this.autoPause(realDt);
 
     // auto-start when the rider starts pedalling
-    if (!this.started && trainer.connected) {
-      this.autoStartCount = (this.primaryPower > 20 || fresh('cadence') > 20) ? this.autoStartCount + 1 : 0;
+    if (!this.started && (trainer.connected || meter.connected)) {
+      this.autoStartCount = (this.primaryPower > 20 || (this.requestedPowerMode === 'auto' && fresh('power2') > 20) || fresh('cadence') > 20) ? this.autoStartCount + 1 : 0;
       if (this.autoStartCount >= 8) this.toggle();
     }
 
@@ -799,6 +809,8 @@ class Ride {
   }
   renderLive({ s, F, allOut, freeLike, vsActive, pShow: p, p2Show: p2, c, hr, gt, cLo, cHi, cadState, live }) {
     const diag=this.q('pm-diag');
+    if (diag) diag.hidden = this.powerMode !== 'match';
+    setText(this.q('primary-source'), `${t(this.powerMode === 'trainer' ? 'devTrainer' : 'devMeter')}${this.primaryPower == null ? ' · —' : ''}`);
     if(diag?.open && (!this.pmPaint || performance.now()-this.pmPaint>=1000)) {
       this.pmPaint=performance.now();
       const a=this.pmSnapshot(), m=fresh('power2'), fmt=v=>v==null?'–':Math.round(v);

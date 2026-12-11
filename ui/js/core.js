@@ -134,7 +134,11 @@ function lastRiddenText(file) {
 }
 
 // treat values older than 4 s as missing
-const current = (k) => (Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null);
+const current = (k) => {
+  if (['power2', 'balance2', 'cadence2'].includes(k) && (!meter.connected || meter.reconnecting)) return null;
+  if (['power', 'cadence', 'speed'].includes(k) && (!trainer.connected || trainer.reconnecting)) return null;
+  return Date.now() - (live.at[k] || 0) < 4000 ? live[k] : null;
+};
 // Automatic prefers the meter; explicit sources never silently switch devices.
 const fresh = (k) => (k === 'cadence' ? selectCadence(state?.settings?.cadenceSource, current('cadence'), current('cadence2')) : current(k));
 

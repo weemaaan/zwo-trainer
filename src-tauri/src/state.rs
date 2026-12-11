@@ -32,7 +32,7 @@ fn default_settings() -> Value {
         "zwoDir": default_zwo_dir(),
         "devices": {},
         "cadenceSource": "auto",
-        "powerMode": "trainer",
+        "powerMode": "auto",
         "overlay": { "power": true, "power2": true, "cadence": false, "hr": true },
         "bests": {},
         "garmin": { "autoOpen": false }
@@ -107,7 +107,9 @@ fn merge_defaults(v: &mut Value, d: &Value) {
 
 pub(crate) fn normalize_profile(p: &mut Value, id: &str) {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("Rider").to_string();
-    merge_defaults(p, &default_profile(id, &name));
+    let mut defaults = default_profile(id, &name);
+    defaults["settings"]["powerMode"] = json!("trainer");
+    merge_defaults(p, &defaults);
     p["id"] = json!(id);
 }
 

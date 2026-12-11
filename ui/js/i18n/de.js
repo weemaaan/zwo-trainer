@@ -326,6 +326,8 @@ export const de = {
   'diff.hard': 'Schwer',
   grpSounds: 'Töne',
   powerMode: 'Leistungssteuerung',
+  autoPowerWaiting: 'Warte auf aktuelle Leistungsdaten',
+  autoPowerHint: 'Automatisch wählt PowerMatch bei zwei verfügbaren Geräten mit ERG, sonst die verfügbare Leistungsquelle. Die Aufnahmequelle bleibt fest.',
   powerModeHint: 'Trainer nutzt eigene Leistung. Leistungsmesser nutzt externe Werte. PowerMatch korrigiert ERG langsam (experimentell). Fehlende externe Werte werden nicht ersetzt.',
   pmWaiting: 'natives ERG',
   cadenceSource: 'Trittfrequenzquelle',

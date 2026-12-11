@@ -24,3 +24,10 @@ test('old or invalid preferences default to automatic', () => {
     assert.equal(selectCadence(v, 85, 92), 92);
   }
 });
+
+test('implausible cadence is missing, not clipped or replaced in fixed mode',()=>{
+ assert.equal(selectCadence('meter',90,602),null);
+ assert.equal(selectCadence('auto',90,602),90);
+ assert.equal(selectCadence('trainer',-1,90),null);
+ assert.equal(selectCadence('auto',90,0),0);
+});

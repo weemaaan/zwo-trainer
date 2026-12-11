@@ -326,6 +326,8 @@ export const fr = {
   'diff.hard': 'Difficile',
   grpSounds: 'Sons',
   powerMode: 'Gestion de puissance',
+  autoPowerWaiting: 'En attente de données de puissance',
+  autoPowerHint: 'Le mode automatique choisit PowerMatch si les deux appareils et ERG sont disponibles, sinon la source disponible. La source reste fixe.',
   powerModeHint: 'Le home trainer utilise sa puissance. Le capteur utilise les mesures externes. PowerMatch ajuste aussi progressivement ERG (expérimental). Les mesures externes manquantes ne sont pas remplacées.',
   pmWaiting: 'ERG natif',
   cadenceSource: 'Source de cadence',
