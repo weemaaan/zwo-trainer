@@ -156,7 +156,7 @@ const diffCell = (d) => (d ? `${sign(Math.round(d.watts))}${Math.abs(Math.round(
 const balanceCell = (v) => (v == null ? '–' : `${Math.round(v)} / ${100 - Math.round(v)}`);
 
 /** The review of the ride: figures, graphs (power, heart rate, cadence, left share) and a row per segment. */
-function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMode: ride.powerMode, pmTuning: ride.match?.config }, back = "reviewBack") {
+function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMode: ride.powerMode, requestedPowerMode: ride.requestedPowerMode, pmTuning: ride.match?.config }, back = "reviewBack") {
   const d = reviewData(ride.samples, ride.w.segments);
   const { has, overall: o } = d;
   const pm = pmReport(ride.samples);
@@ -174,6 +174,9 @@ function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMod
     compare(tHtml('rvCoverage'), `${decimal(dual.trainer.coverage)}%`, `${decimal(dual.meter.coverage)}%`),
   ];
   const tile = (k, v) => html`<div><span class="k">${k}</span><b>${v ?? '–'}</b></div>`;
+  const modeName = mode => mode === 'match' ? 'PowerMatch' : tHtml(mode === 'auto' ? 'automatic' : mode === 'meter' ? 'devMeter' : 'devTrainer');
+  const modeText = context.requestedPowerMode && context.requestedPowerMode !== context.powerMode
+    ? html`${modeName(context.requestedPowerMode)} → ${modeName(context.powerMode)}` : modeName(context.powerMode);
   const card = (title, note, legend, svg) => svg && html`<section class="rv-card"><header><h4>${title}</h4><span class="rv-legend">${legend}${note && html`<small>${note}</small>`}</span></header>${raw(svg)}</section>`;
   const key = (cls, label) => html`<span class="rv-key ${cls}">${label}</span>`;
   const power = chartSvg({
@@ -191,7 +194,7 @@ function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMod
       ${has.meter && tile(tHtml('liveMeter'), o.avgMeter && `${Math.round(o.avgMeter)} W`)}
       ${has.meter && tile(tHtml('avgDiff'), diffCell(o.diff))}
       ${has.balance && tile(tHtml('avgBalance'), balanceCell(o.balance))}
-      ${tile(tHtml('powerMode'), context.powerMode === 'match' ? 'PowerMatch' : tHtml(context.powerMode === 'meter' ? 'devMeter' : 'devTrainer'))}
+      ${tile(tHtml('powerMode'), modeText)}
       ${tile('NP', st.np && `${st.np} W`)}${tile('TSS', st.tss)}
       ${tile(tHtml('stAvgHr'), st.avgHr && `${st.avgHr} bpm`)}${tile(tHtml('rvMaxHr'), st.maxHr && `${st.maxHr} bpm`)}
       ${tile(tHtml('stCadence'), st.avgCadence && `${st.avgCadence} rpm`)}${tile(tHtml('stEnergy'), st.kj && `${st.kj} kJ`)}
@@ -224,7 +227,7 @@ function reviewPanel(ride, st, context = { ftp: ftp(), zones: bounds(), powerMod
     `}
     ${pm.count > 0 && html`<h4>PowerMatch diagnostics</h4><p>Preset: ${context.pmTuning?.preset ?? "–"}. Recorded diagnostic seconds: ${pm.count}; eligible error samples: ${pm.valid}</p><div class="rv-tiles">${tile('Mean absolute error',decimal(pm.mae))}${tile('Signed error',signed(pm.bias))}${tile('Within ±5 W',pm.within==null?'–':`${decimal(pm.within)}%`)}${tile('Mean correction (W)',signed(pm.correction))}</div>
       ${card('Correction (W)',null,key('rv-meter','W'),chartSvg({lines:[{values:ride.samples.map(s=>s.pmCorrection??null),cls:'rv-meter'}],min:-30,max:30,ref:0,win:1}))}
-      <details><summary>Controller state changes (${pm.events.length})</summary>${pm.events.slice(0,500).map(e=>html`<div>${fmtTime(e.t)} · ${e.state}</div>`)}</details><button class="btn ghost" data-act="pm-csv">Export diagnostics CSV</button>`}
+      <details><summary>Controller state changes (${pm.events.length})</summary>${pm.events.slice(0,500).map(e=>html`<div>${fmtTime(e.t)} · ${tHtml(`pmState.${e.state}`)}</div>`)}</details><button class="btn ghost" data-act="pm-csv">Export diagnostics CSV</button>`}
     <h4 class="rv-sub">${tHtml('rvSegments')}</h4>
     <div class="rv-table"><table>
       <thead><tr><th>${tHtml('segment')}</th><th>${tHtml('rvTime')}</th><th>${tHtml('avgTurbo')}</th>${has.meter && html`<th>${tHtml('liveMeter')}</th><th>${tHtml('avgDiff')}</th><th>${tHtml('avgBalance')}</th>`}<th>${tHtml('devHr')}</th><th>${tHtml('cadence')}</th></tr></thead>

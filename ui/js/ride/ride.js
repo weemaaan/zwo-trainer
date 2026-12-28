@@ -32,7 +32,7 @@ import { coach } from './coach.js';
 import { segmentAverages } from './segment.js';
 import { createFeed, ridePayload } from '../hass.js';
 import { powerMode, resolvePowerMode, primaryKey, PowerMatch } from './power-mode.js';
-import { states } from './pm-diagnostics.js';
+import { states, pmSuspension } from './pm-diagnostics.js';
 import { chartSvg } from './review.js';
 import { finishRide } from './summary.js';
 
@@ -122,6 +122,9 @@ class Ride {
     this.powerMode = this.requestedPowerMode === 'auto' ? 'trainer' : this.requestedPowerMode;
     this.match = new PowerMatch(state.settings.pmTuning);
     this.commandW = null;
+    this.pmTargetW = null;
+    this.pmBlocked = null;
+    this.pmSegment = null;
     this.lastSec = -1;
     this.segIdx = -1;
     this.showPct = false;
@@ -590,6 +593,7 @@ class Ride {
       if (this.autoStartCount >= 8) this.toggle();
     }
 
+    let pmSample = null;
     if (this.running) {
       this.t += dt;
       this.ridden += dt;
@@ -606,7 +610,11 @@ class Ride {
         for (let ts = from; ts <= sec; ts++) {
           const i = Math.max(0, segmentAt(this.w.segments, Math.min(ts, this.w.duration - 0.01)));
           const wall = nowWall - (sec - ts) * 1000;
-          this.samples.push({ t: ts, p: fresh('power'), p2: fresh('power2'), b2: fresh('power2') > 0 ? fresh('balance2') : null, c: fresh('cadence'), hr: fresh('hr'), v: this.vsSpeed ?? fresh('speed'), tp: this.targetW, seg: i, measure: this.w.segments[i]?.measure, wall, ...(this.powerMode === 'match' && ts === sec ? this.pmSnapshot() : {}) });
+          const segment = this.w.segments[i];
+          const target = powerAt(segment, ts - segment.start);
+          const sample = { t: ts, p: fresh('power'), p2: fresh('power2'), b2: fresh('power2') > 0 ? fresh('balance2') : null, c: fresh('cadence'), hr: fresh('hr'), v: this.vsSpeed ?? fresh('speed'), tp: target === null ? null : Math.round(target * this.mult() * ftp()), seg: i, measure: segment.measure, wall };
+          this.samples.push(sample);
+          if (this.powerMode === 'match' && ts === sec) pmSample = sample;
           const tag = this.w.segments[i]?.measure;
           if (tag) { const acc = ((this.effAcc ||= {})[tag] ||= { sum: 0, n: 0 }); acc.sum += (this.primaryKey === 'power' ? this.samples[this.samples.length - 1].p : this.samples[this.samples.length - 1].p2) || 0; acc.n++; }
         }
@@ -621,6 +629,13 @@ class Ride {
       }
     }
     this.drive();
+    // Only the newest real sample can carry this tick's control request. Backfilled samples,
+    // a final sample without a new drive(), or a sample from before a ramp-test transition
+    // must not inherit the next segment's status or pretend to have a fresh command.
+    if (pmSample && pmSample.seg === this.pmSegment) {
+      pmSample.tp = this.pmTargetW;
+      Object.assign(pmSample, this.pmSnapshot());
+    }
     this.render(false);
     const rideState = this.running ? 'riding' : this.started ? 'paused' : 'ready';
     this.home.update(rideState, performance.now(), () => this.homeData(rideState));
@@ -706,9 +721,16 @@ class Ride {
    */
   drive() {
     const segs = this.w.segments;
-    const s = segs[Math.max(0, segmentAt(segs, Math.min(this.t, this.w.duration - 0.01)))];
+    const index = Math.max(0, segmentAt(segs, Math.min(this.t, this.w.duration - 0.01)));
+    const s = segs[index];
     const f = powerAt(s, this.t - s.start);
     const freeLike = f === null || s.erg === false;
+    this.pmSegment = index;
+    this.pmTargetW = f === null ? null : Math.round(f * this.mult() * ftp());
+    this.pmBlocked = pmSuspension({ mode: this.powerMode, started: this.started, running: this.running,
+      trainerConnected: trainer.connected, trainerReconnecting: trainer.reconnecting, canErg: trainer.canErg,
+      meterConnected: meter.connected, meterReconnecting: meter.reconnecting,
+      freeLike, ramp: s.ramp || s.p0 !== s.p1 });
     this.vsActive = freeLike && this.vs.on && trainer.connected && trainer.canErg && !this.ending;
     this.vsSpeed = null;
     if (freeLike || !trainer.connected || !this.running) { this.match.reset(); this.commandW = null; }
@@ -723,10 +745,9 @@ class Ride {
     } else if (trainer.connected && !this.ending) {
       this.vs.watts = null;
       if (freeLike) trainer.setFreeRide(); else {
-        const target = Math.round(f * this.mult() * ftp());
-        this.commandW = this.match.update({target, trainer: fresh('power'), meter: fresh('power2'),
+        this.commandW = this.match.update({target: this.pmTargetW, trainer: fresh('power'), meter: fresh('power2'),
           cadence: fresh('cadence'), now: performance.now(), segment: s.start, trainerAt: sensorLive.at.power, meterAt: sensorLive.at.power2, commandError: trainer.commandError === true,
-          enabled: this.powerMode === 'match' && this.running && trainer.canErg && !trainer.reconnecting && meter.connected && !meter.reconnecting && !s.ramp && s.p0 === s.p1});
+          enabled: this.pmBlocked === null});
         trainer.setTargetPower(this.commandW);
       }
     }
@@ -805,7 +826,8 @@ class Ride {
   /** ERG state label and the LIVE panel: % of FTP and power meter, cadence, heart rate, left/right balance, gauge. */
   pmSnapshot() {
     const age=k=>sensorLive.at[k] ? Math.max(0,Date.now()-sensorLive.at[k]) : null;
-    return {pmCommand:this.commandW,pmCorrection:this.commandW==null?null:this.targetW==null?null:this.commandW-this.targetW,pmState:this.match.status,pmTrainerAge:age('power'),pmMeterAge:age('power2')};
+    const command = trainer.connected && trainer.canErg && !trainer.reconnecting ? this.commandW : null;
+    return {pmCommand:command,pmCorrection:command==null||this.pmTargetW==null?null:command-this.pmTargetW,pmState:this.pmBlocked ?? this.match.status,pmTrainerAge:age('power'),pmMeterAge:age('power2')};
   }
   renderLive({ s, F, allOut, freeLike, vsActive, pShow: p, p2Show: p2, c, hr, gt, cLo, cHi, cadState, live }) {
     const diag=this.q('pm-diag');
@@ -814,7 +836,7 @@ class Ride {
     if(diag?.open && (!this.pmPaint || performance.now()-this.pmPaint>=1000)) {
       this.pmPaint=performance.now();
       const a=this.pmSnapshot(), m=fresh('power2'), fmt=v=>v==null?'–':Math.round(v);
-      setText(this.q('pm-readout'), `${states[a.pmState]} | Target ${fmt(this.targetW)} W | Command ${fmt(a.pmCommand)} W | Trainer ${fmt(fresh('power'))} W | Meter ${fmt(m)} W | Error ${fmt(m==null||this.targetW==null?null:m-this.targetW)} W | Correction ${fmt(a.pmCorrection)} W | Sensor ages ${fmt(a.pmTrainerAge)} / ${fmt(a.pmMeterAge)} ms`);
+      setText(this.q('pm-readout'), `${t(`pmState.${states[a.pmState] ?? 'disabled'}`)} | Target ${fmt(this.pmTargetW)} W | Command ${fmt(a.pmCommand)} W | Trainer ${fmt(fresh('power'))} W | Meter ${fmt(m)} W | Error ${fmt(m==null||this.pmTargetW==null?null:m-this.pmTargetW)} W | Correction ${fmt(a.pmCorrection)} W | Sensor ages ${fmt(a.pmTrainerAge)} / ${fmt(a.pmMeterAge)} ms`);
       const rows=this.samples.slice(-60);
       const graph=chartSvg({lines:[{values:rows.map(s=>s.p),cls:'rv-turbo'},{values:rows.map(s=>s.p2),cls:'rv-meter'},{values:rows.map(s=>s.pmCommand),cls:'rv-cad'}],area:rows.map(s=>s.tp),win:1,min:0,max:100});
       const correction=chartSvg({lines:[{values:rows.map(s=>s.pmCorrection),cls:'rv-meter'}],win:1,min:-30,max:30,ref:0});

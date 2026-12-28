@@ -5,7 +5,24 @@ export function tuning(value) {
   const preset = Object.hasOwn(presets,value?.preset) ? value.preset : value?.preset === 'custom' ? 'custom' : 'balanced';
   return {preset,...Object.fromEntries(fields.map((k,i)=>[k,preset==='custom' && Number.isFinite(value[k]) ? Math.max(limits[i][0],Math.min(limits[i][1],value[k])) : (presets[preset] || presets.balanced)[i]]))};
 }
-export const states = ['disabled','missing','low-cadence','learning','waiting-fresh','settling','tracking','limit','deadband','command-error'];
+// State numbers 0–9 are persisted in existing version-1 reviews; append, never reorder.
+export const states = Object.freeze(['disabled','missing','low-cadence','learning','waiting-fresh','settling','tracking','limit','deadband','command-error',
+  'ramp-native-erg','paused','meter-disconnected','trainer-disconnected','erg-unavailable','free-ride','ready','meter-reconnecting','trainer-reconnecting']);
+
+/** Why PowerMatch is not eligible. Null preserves the existing steady-ERG controller path.
+ * These are diagnostic-only states: PowerMatch itself still returns its original status 0–9. */
+export function pmSuspension({mode, started, running, trainerConnected, trainerReconnecting, meterConnected, meterReconnecting, canErg, freeLike, ramp}) {
+  if (mode !== 'match') return 0;
+  if (!running) return started ? 11 : 16;
+  if (trainerReconnecting) return 18;
+  if (!trainerConnected) return 13;
+  if (meterReconnecting) return 17;
+  if (!meterConnected) return 12;
+  if (freeLike) return 15;
+  if (!canErg) return 14;
+  if (ramp) return 10;
+  return null;
+}
 export const pmKeys = ['pmCommand','pmCorrection','pmState','pmTrainerAge','pmMeterAge'];
 export function report(samples) {
   const rows=samples.filter(s=>Number.isInteger(s.pmState)&&s.pmState>=0&&s.pmState<states.length);
