@@ -1,0 +1,100 @@
+# Update one locked Rust dependency and audit the result without local Rust.
+# First installation runs automatically when this file is pushed to second-power-meter.
+# Future manual runs accept a package specification and an exact stable version.
+# The workflow never commits, pushes, deploys or publishes releases.
+name: Dependency maintenance
+
+'on':
+  push:
+    branches:
+      - second-power-meter
+    paths:
+      - '.github/workflows/dependency-maintenance.yml'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Cargo package (name or name@current_version)'
+        required: true
+        default: 'zbus@5.19.0'
+        type: string
+      version:
+        description: 'Exact patched version (major.minor.patch)'
+        required: true
+        default: '5.19.1'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update and audit Cargo.lock
+    if: github.ref == 'refs/heads/second-power-meter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      # Automatic push runs use these defaults. Manual inputs override them.
+      PACKAGE: ${{ inputs.package || 'zbus@5.19.0' }}
+      VERSION: ${{ inputs.version || '5.19.1' }}
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+          cargo --version
+
+      - name: Update selected dependency
+        shell: bash
+        working-directory: src-tauri
+        run: |
+          if ! [[ "$PACKAGE" =~ ^[A-Za-z0-9_-]+(@[0-9]+\.[0-9]+\.[0-9]+)?$ ]]; then
+            echo "::error::Use a crate name or crate@major.minor.patch."
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Use an exact stable version (major.minor.patch)."
+            exit 1
+          fi
+          cargo update -p "$PACKAGE" --precise "$VERSION"
+
+      - name: Verify the updated lockfile
+        working-directory: src-tauri
+        run: cargo metadata --locked --format-version 1 --no-deps > /dev/null
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+        with:
+          tool: cargo-audit
+
+      - name: Audit locked Rust dependencies
+        working-directory: src-tauri
+        run: cargo audit
+
+      - name: Prepare reviewed lockfile and Git patch
+        shell: bash
+        run: |
+          git diff --check
+          git diff --exit-code -- src-tauri/Cargo.toml
+          mkdir -p dependency-maintenance-output
+          cp src-tauri/Cargo.lock dependency-maintenance-output/Cargo.lock
+          git diff --binary -- src-tauri/Cargo.lock > dependency-maintenance-output/dependency-lockfile.patch
+          if ! test -s dependency-maintenance-output/dependency-lockfile.patch; then
+            echo "::error::No lockfile changes were generated; check the current version."
+            exit 1
+          fi
+          git diff --stat -- src-tauri/Cargo.lock
+
+      - name: Upload audited lockfile update
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependency-lockfile-update
+          path: dependency-maintenance-output/
+          if-no-files-found: error
+          retention-days: 7
