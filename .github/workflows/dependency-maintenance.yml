@@ -1,4 +1,4 @@
-# Update one locked Rust dependency and audit the result without local Rust.
+﻿# Update one locked Rust dependency and audit the result without local Rust.
 # First installation runs automatically when this file is pushed to second-power-meter.
 # Future manual runs accept a package specification and an exact stable version.
 # The workflow never commits, pushes, deploys or publishes releases.
@@ -15,12 +15,12 @@ name: Dependency maintenance
       package:
         description: 'Cargo package (name or name@current_version)'
         required: true
-        default: 'zbus@5.19.0'
+        default: 'zbus@5.19.1'
         type: string
       version:
         description: 'Exact patched version (major.minor.patch)'
         required: true
-        default: '5.19.1'
+        default: '5.19.2'
         type: string
 
 permissions:
@@ -35,8 +35,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       # Automatic push runs use these defaults. Manual inputs override them.
-      PACKAGE: ${{ inputs.package || 'zbus@5.19.0' }}
-      VERSION: ${{ inputs.version || '5.19.1' }}
+      PACKAGE: ${{ inputs.package || 'zbus@5.19.1' }}
+      VERSION: ${{ inputs.version || '5.19.2' }}
     steps:
       - name: Checkout branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -98,3 +98,4 @@ jobs:
           path: dependency-maintenance-output/
           if-no-files-found: error
           retention-days: 7
+
