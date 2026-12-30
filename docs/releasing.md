@@ -1,5 +1,7 @@
 # Releasing zwoTrainer
 
+**Fork maintainers:** follow [Fork-specific signed updates](fork-updater.md). On this fork tags produce reviewed drafts; the upstream one-click workflow and signing helper are not the fork release procedure. The upstream workflow descriptions below are retained for reference.
+
 GitHub Actions builds and publishes everything (workflows in `.github/workflows/`). Platform and signing details are in [AGENTS.md](../AGENTS.md#releases--platforms).
 
 ## Workflows

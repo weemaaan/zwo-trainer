@@ -11,7 +11,7 @@ export { updPrefs, setUpdPrefs, updFound, updLater, initUpdates, checkUpdate, sh
 
 // ------------------------------------------------------------------ app updates (signed, from GitHub releases)
 // Rust does the work (updater.rs); this only decides when. Never checks, shows or installs during a ride.
-const RELEASES = 'https://github.com/steffenr/zwo-trainer/releases';
+const RELEASES = 'https://github.com/weemaaan/zwo-trainer/releases';
 let updPrefs = { auto: false, available: false }; // available: this build carries an updater key
 const setUpdPrefs = (p) => { updPrefs = p; };
 let updFound = null;     // { version, current, notes } from the last check
@@ -34,15 +34,17 @@ function autoCheckUpdate() {
 
 /** One check. quiet: no toast for "up to date" or errors (automatic checks). */
 async function checkUpdate(quiet = false) {
-  if (updBusy) return null;
+  if (ride || !updPrefs.available || updBusy) return null;
   updBusy = true;
   try {
     updFound = await invoke('update_check');
-    if (!updFound) { if (!quiet) toast(t('updUpToDate')); return null; }
+    if (!updFound) { hideUpdateCard(); if (!quiet) toast(t('updUpToDate')); return null; }
     if (ride) { if (!quiet) toast(t('updAfterRide', { v: updFound.version })); }
     else if (!quiet || updLater !== updFound.version) showUpdateCard();
     return updFound;
   } catch (e) {
+    updFound = null;
+    hideUpdateCard();
     if (!quiet) toast(String(e));
     return null;
   } finally { updBusy = false; }
@@ -74,7 +76,8 @@ function hideUpdateCard() {
 /** Download, verify and install the pending update, showing progress in the card; the app restarts afterwards. */
 async function installUpdate() {
   const card = $('#update-card');
-  if (ride || !card) return;
+  if (ride || !card || !updFound || updBusy) return;
+  updBusy = true;
   const ask = OS === 'linux' && html` ${tHtml('updPassword')}`;
   mount(card, html`<div class="uc-head"><span class="uc-ico">${IC.download}</span><div><b id="uc-status">${tHtml('updDownloading', { v: updFound.version })}</b><small class="muted">${tHtml('updRestarts')}${ask}</small></div></div>
     <div class="pbar uc-bar"><i class="d" id="uc-bar" style="width:0%"></i></div>`);
@@ -84,7 +87,7 @@ async function installUpdate() {
   } catch (e) {
     toast(String(e));
     showUpdateCard();
-  }
+  } finally { updBusy = false; }
 }
 
 function updateProgress({ done, total }) {

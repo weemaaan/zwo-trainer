@@ -12,9 +12,10 @@
 // points to the default bundle of that platform.
 //
 // Download URLs point at the release assets: https://github.com/<repo>/releases/download/<tag>/<file>
-// (repo from $GITHUB_REPOSITORY, default steffenr/zwo-trainer).
+// (fork only; CI must supply the matching repository).
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { REPO } from './configure-fork-updater.mjs';
 
 const [dir, tag, notesFile] = process.argv.slice(2);
 if (!dir || !tag) {
@@ -33,8 +34,12 @@ const RULES = [
   [/\.x86_64\.rpm$/, 'linux-x86_64-rpm', null],
 ];
 
-const repo = process.env.GITHUB_REPOSITORY || 'steffenr/zwo-trainer';
+const repo = process.env.GITHUB_REPOSITORY || REPO;
 const server = process.env.GITHUB_SERVER_URL || 'https://github.com';
+if (repo.toLowerCase() !== REPO || server !== 'https://github.com' || !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(tag)) {
+  console.error('updater-manifest: expected a stable vX.Y.Z tag in the fork repository on GitHub');
+  process.exit(1);
+}
 const version = tag.replace(/^v/, '');
 const platforms = {};
 const problems = [];
@@ -44,8 +49,10 @@ for (const file of readdirSync(dir).sort()) {
   if (!rule) continue;
   const sig = join(dir, `${file}.sig`);
   if (!existsSync(sig)) { problems.push(`${file} has no .sig`); continue; }
+  const signature = readFileSync(sig, 'utf8').trim();
+  if (!signature) { problems.push(`${file} has an empty .sig`); continue; }
   const entry = {
-    signature: readFileSync(sig, 'utf8').trim(),
+    signature,
     url: `${server}/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(file)}`,
   };
   const [, key, plain] = rule;

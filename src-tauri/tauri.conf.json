@@ -30,12 +30,12 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/steffenr/zwo-trainer/releases/latest/download/latest.json"
+        "https://github.com/weemaaan/zwo-trainer/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"
       },
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNCMjRCMTE2MkMwMDQyREMKUldUY1FnQXNGckVrTzhKdHVlUjZOWTZRYU04QURvTkNNWXMwdUpwRWIrSzBpNE5IdFlPZCs4UXUK"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMzODNDMDY4QTdFRkU0OTMKUldTVDVPK25hTUNETTVla3h3SE1oTm5WOTBwYmdIYUMxTmYxMGsrdEdxOTJhTHFYb0dxNTBCQzMK"
     }
   },
   "bundle": {

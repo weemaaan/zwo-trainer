@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const ENV = { ...process.env, GITHUB_REPOSITORY: 'weemaaan/zwo-trainer', GITHUB_SERVER_URL: 'https://github.com' };
 const SCRIPT = fileURLToPath(new URL('./updater-manifest.mjs', import.meta.url));
 // the files of a full release (v1.7.0), each with its signature
 const FILES = [
@@ -26,8 +27,10 @@ function release(skipSig = []) {
 
 test('a full release lists every platform', () => {
   const dir = release();
-  const m = JSON.parse(execFileSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  const m = JSON.parse(execFileSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { env: ENV, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   assert.equal(m.version, '1.8.0');
+  assert.equal(m.platforms['windows-x86_64-msi'].url, 'https://github.com/weemaaan/zwo-trainer/releases/download/v1.8.0/zwoTrainer_1.8.0_x64_en-US.msi');
+  assert.notEqual(m.platforms['windows-x86_64-msi'].url, m.platforms['windows-x86_64-nsis'].url);
   assert.deepEqual(Object.keys(m.platforms).sort(), [
     'darwin-aarch64', 'darwin-aarch64-app', 'darwin-x86_64', 'darwin-x86_64-app', 'linux-x86_64', 'linux-x86_64-appimage',
     'linux-x86_64-deb', 'linux-x86_64-rpm', 'windows-x86_64', 'windows-x86_64-msi', 'windows-x86_64-nsis',
@@ -38,7 +41,7 @@ test('a full release lists every platform', () => {
 
 test('a missing signature fails the run', () => {
   const dir = release(['zwoTrainer_1.8.0_amd64.deb']);
-  const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /amd64\.deb has no \.sig/);
   rmSync(dir, { recursive: true });
@@ -48,8 +51,22 @@ test('a missing installer fails the run', () => {
   const dir = release();
   rmSync(join(dir, 'zwoTrainer-1.8.0-1.x86_64.rpm'));
   rmSync(join(dir, 'zwoTrainer-1.8.0-1.x86_64.rpm.sig'));
-  const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /linux-x86_64-rpm: no signed update file/);
   rmSync(dir, { recursive: true });
+});
+
+test('empty signature, wrong repo or invalid tag fail closed', () => {
+  const dir = release();
+  try {
+    writeFileSync(join(dir, 'zwoTrainer_1.8.0_x64_en-US.msi.sig'), '   ');
+    const r = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { env: ENV, encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /empty \.sig/);
+    const wrong = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0'], { env: {...ENV, GITHUB_REPOSITORY: 'steffenr/zwo-trainer'}, encoding: 'utf8' });
+    assert.equal(wrong.status, 1);
+    const tag = spawnSync(process.execPath, [SCRIPT, dir, 'v1.8.0-test'], { env: ENV, encoding: 'utf8' });
+    assert.equal(tag.status, 1);
+  } finally { rmSync(dir, { recursive: true }); }
 });

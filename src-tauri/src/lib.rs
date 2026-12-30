@@ -78,18 +78,17 @@ async fn update_install(handle: tauri::AppHandle) -> Res<()> {
 fn update_prefs(handle: tauri::AppHandle, app: State<'_, App>, auto: bool) -> Res<Value> {
     let configured = updater::configured(&handle);
     app.store.update(|doc| {
-        doc["updates"]["auto"] = json!(auto);
-        let mut u = doc["updates"].clone();
-        u["available"] = json!(configured);
-        Ok(u)
+        let prefs = updater::preferences(auto, configured);
+        doc["updates"] = json!({ "channel": prefs["channel"], "auto": prefs["auto"] });
+        Ok(prefs)
     })
 }
 
 /// Update preferences plus whether this build can update itself at all.
 #[tauri::command]
 fn update_status(handle: tauri::AppHandle, app: State<'_, App>) -> Value {
-    let doc = app.store.app_state();
-    json!({ "auto": doc["updates"]["auto"].as_bool().unwrap_or(false), "available": updater::configured(&handle) })
+    let auto = app.store.read(updater::auto_preference).unwrap_or(false);
+    updater::preferences(auto, updater::configured(&handle))
 }
 
 // ---------------------------------------------------------------- profile sync

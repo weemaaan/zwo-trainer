@@ -11,8 +11,26 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// Placeholder for `plugins.updater.pubkey` until `scripts/setup-updater-key.sh` has run.
+/// Placeholder for `plugins.updater.pubkey` until `scripts/configure-fork-updater.mjs` has run.
 const PUBKEY_UNSET: &str = "UPDATER_PUBLIC_KEY_NOT_SET";
+pub const CHANNEL: &str = "weemaaan/zwo-trainer";
+const ENDPOINT: &str = "https://github.com/weemaaan/zwo-trainer/releases/latest/download/latest.json";
+const UPSTREAM_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNCMjRCMTE2MkMwMDQyREMKUldUY1FnQXNGckVrTzhKdHVlUjZOWTZRYU04QURvTkNNWXMwdUpwRWIrSzBpNE5IdFlPZCs4UXUK";
+
+fn config_ready(config: &Value) -> bool {
+    config["endpoints"].as_array().is_some_and(|e| e.len() == 1 && e[0].as_str() == Some(ENDPOINT))
+        && config["pubkey"].as_str().is_some_and(|k| k.len() > 40 && k != PUBKEY_UNSET && k != UPSTREAM_KEY)
+}
+
+/// The fork is a new trust channel: legacy preferences do not opt the rider in.
+pub fn auto_preference(doc: &Value) -> bool {
+    doc["updates"]["channel"].as_str() == Some(CHANNEL)
+        && doc["updates"]["auto"].as_bool() == Some(true)
+}
+
+pub fn preferences(auto: bool, available: bool) -> Value {
+    json!({ "channel": CHANNEL, "auto": available && auto, "available": available })
+}
 
 /// The update found by the last check, kept until it is installed or a new check replaces it.
 #[derive(Default)]
@@ -24,9 +42,7 @@ pub fn configured(app: &AppHandle) -> bool {
         .plugins
         .0
         .get("updater")
-        .and_then(|u| u.get("pubkey"))
-        .and_then(Value::as_str)
-        .is_some_and(|k| !k.trim().is_empty() && k != PUBKEY_UNSET)
+        .is_some_and(config_ready)
 }
 
 /// Ask the release manifest for a newer version.
@@ -35,6 +51,8 @@ pub async fn check(app: &AppHandle) -> Result<Value, String> {
     if !configured(app) {
         return Err("Updates aren't set up for this build".into());
     }
+    // A failed check must not leave a previously discovered installer pending.
+    *app.state::<Pending>().0.lock().unwrap() = None;
     let update = app
         .updater()
         .map_err(|e| format!("Could not check for updates: {e}"))?
@@ -52,6 +70,9 @@ pub async fn check(app: &AppHandle) -> Result<Value, String> {
 /// Progress goes to the UI as `update-progress { done, total }` (whole percent steps only).
 /// On Windows the installer quits the app by itself before this returns.
 pub async fn install(app: AppHandle) -> Result<(), String> {
+    if !configured(&app) {
+        return Err("Updates aren't set up for this build".into());
+    }
     let update = app
         .state::<Pending>()
         .0
@@ -113,6 +134,26 @@ mod tests {
         // the shipped config either still has the placeholder or a real minisign public key (base64)
         assert!(key == PUBKEY_UNSET || key.len() > 40, "unexpected updater pubkey: {key}");
         let endpoint = conf["plugins"]["updater"]["endpoints"][0].as_str().unwrap();
-        assert!(endpoint.starts_with("https://github.com/") && endpoint.ends_with("/releases/latest/download/latest.json"));
+        assert_eq!(endpoint, ENDPOINT);
+        assert_ne!(key, UPSTREAM_KEY);
+        assert_eq!(config_ready(&conf["plugins"]["updater"]), key != PUBKEY_UNSET);
+    }
+
+    #[test]
+    fn fail_closed_for_upstream_or_unconfigured_channel() {
+        let config = json!({"endpoints": [ENDPOINT], "pubkey": UPSTREAM_KEY});
+        assert!(!config_ready(&config));
+        assert!(!config_ready(&json!({"endpoints": [ENDPOINT], "pubkey": PUBKEY_UNSET})));
+        assert!(!config_ready(&json!({"endpoints": ["https://example.com/latest.json"], "pubkey": "x".repeat(100)})));
+    }
+
+    #[test]
+    fn fork_opt_in_is_explicit_and_unavailable_is_off() {
+        assert!(!auto_preference(&json!({})));
+        assert!(!auto_preference(&json!({"updates": {"auto": true}})));
+        assert!(!auto_preference(&json!({"updates": {"channel": "steffenr/zwo-trainer", "auto": true}})));
+        assert!(auto_preference(&json!({"updates": preferences(true, true)})));
+        assert!(!auto_preference(&json!({"updates": preferences(false, true)})));
+        assert!(!auto_preference(&json!({"updates": preferences(true, false)})));
     }
 }
