@@ -15,12 +15,12 @@ name: Dependency maintenance
       package:
         description: 'Cargo package (name or name@current_version)'
         required: true
-        default: 'zbus@5.19.1'
+        default: 'zbus@5.19.2'
         type: string
       version:
         description: 'Exact patched version (major.minor.patch)'
         required: true
-        default: '5.19.2'
+        default: '5.19.3'
         type: string
 
 permissions:
@@ -35,8 +35,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       # Automatic push runs use these defaults. Manual inputs override them.
-      PACKAGE: ${{ inputs.package || 'zbus@5.19.1' }}
-      VERSION: ${{ inputs.version || '5.19.2' }}
+      PACKAGE: ${{ inputs.package || 'zbus@5.19.2' }}
+      VERSION: ${{ inputs.version || '5.19.3' }}
     steps:
       - name: Checkout branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -98,4 +98,5 @@ jobs:
           path: dependency-maintenance-output/
           if-no-files-found: error
           retention-days: 7
+
 
